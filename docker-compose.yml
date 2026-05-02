@@ -1,14 +1,15 @@
-version: '3.9'
-
 services:
+
+  # ── App-Server ────────────────────────────────────────────────────────────
   app:
     build:
       context: .
       dockerfile: Dockerfile
     ports:
-      - '3000:3000'
-      - '3001:3001'
+      - '3000:3000'  # HTTP-API und WebSocket
+      - '3001:3001'  # reserviert für spätere Nutzung
     environment:
+      # Im Docker-Netzwerk sind Services über ihren Namen erreichbar
       - NODE_ENV=development
       - DB_HOST=postgres
       - DB_PORT=5432
@@ -18,45 +19,49 @@ services:
       - REDIS_HOST=redis
       - REDIS_PORT=6379
     volumes:
-      - .:/app
-      - /app/node_modules
+      - .:/app              # Live-Code-Sync: Änderungen sofort im Container sichtbar
+      - /app/node_modules   # node_modules im Container bleiben erhalten (nicht überschrieben)
     depends_on:
+      # App startet erst wenn PostgreSQL und Redis tatsächlich bereit sind
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
     command: npm run dev
 
+  # ── PostgreSQL ────────────────────────────────────────────────────────────
   postgres:
     image: postgres:16-alpine
-    restart: unless-stopped
+    restart: unless-stopped   # automatisch neustarten bei Absturz
     environment:
       POSTGRES_DB: projekt5
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
     ports:
-      - '5432:5432'
+      - '5432:5432'           # auch von außen erreichbar (für DB-Tools wie DBeaver)
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres_data:/var/lib/postgresql/data  # Daten überleben Container-Neustarts
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U postgres']
       interval: 5s
       timeout: 5s
       retries: 5
 
+  # ── Redis ─────────────────────────────────────────────────────────────────
   redis:
     image: redis:7-alpine
     restart: unless-stopped
     ports:
-      - '6379:6379'
+      - '6379:6379'           # auch von außen erreichbar (für redis-cli)
     volumes:
-      - redis_data:/data
+      - redis_data:/data      # persistente Daten (optional für Entwicklung)
     healthcheck:
       test: ['CMD', 'redis-cli', 'ping']
       interval: 5s
       timeout: 3s
       retries: 5
 
+# Benannte Volumes — bleiben bei docker-compose down erhalten (nur down -v löscht sie)
 volumes:
   postgres_data:
   redis_data:

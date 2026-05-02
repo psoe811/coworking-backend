@@ -29,8 +29,8 @@ curl http://localhost:3000/health
 | #   | Titel                          | Status |
 | --- | ------------------------------ | ------ |
 | M1  | Projektstruktur                | ✅     |
-| M2  | Datenbankschema                | ⬜     |
-| M3  | API Gateway                    | ⬜     |
+| M2  | Datenbankschema                | ✅     |
+| M3  | API Gateway                    | ✅     |
 | M4  | WebSocket + Yjs                | ⬜     |
 | M5  | Echtzeit-Sync                  | ⬜     |
 | M6  | Sync-Persistenz                | ⬜     |

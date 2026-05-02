@@ -38,6 +38,11 @@ app.use('/api', historyRoutes);
 app.use('/api', commentRoutes);
 app.use('/api', reviewRoutes);
 
+// ── 404 für unbekannte Routen ─────────────────────────────────────
+app.use((_req, res) => {
+  res.status(404).json({ error: { message: 'Route nicht gefunden', status: 404 } });
+});
+
 // ── Error Handler ────────────────────────────────────────────────
 app.use(errorHandler);
 

@@ -1,5 +1,14 @@
+# Installierte Abhängigkeiten — werden via npm install wiederhergestellt
 node_modules/
+
+# Kompilierter TypeScript-Output — wird via npm run build erzeugt
 dist/
+
+# Echte Umgebungsvariablen mit Passwörtern — nur .env.example wird versioniert
 .env
+
+# Source-Map-Dateien für den kompilierten JS-Output
 *.js.map
+
+# Claude Code interne Konfiguration und Worktrees — nicht für das Team relevant
 .claude/
