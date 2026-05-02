@@ -3,16 +3,33 @@ import { join } from 'path';
 import { db } from '../src/config/db';
 
 async function migrate() {
-  const migrationsDir = join(__dirname, 'migrations');
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      filename   VARCHAR(255) PRIMARY KEY,
+      applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
 
+  const migrationsDir = join(__dirname, 'migrations');
   const files = readdirSync(migrationsDir)
     .filter(f => f.endsWith('.sql'))
     .sort();
 
   for (const file of files) {
+    const { rows } = await db.query(
+      'SELECT 1 FROM schema_migrations WHERE filename = $1',
+      [file]
+    );
+
+    if (rows.length > 0) {
+      console.log(`Übersprungen (bereits ausgeführt): ${file}`);
+      continue;
+    }
+
     const sql = readFileSync(join(migrationsDir, file), 'utf-8');
     console.log(`Führe Migration aus: ${file}`);
     await db.query(sql);
+    await db.query('INSERT INTO schema_migrations (filename) VALUES ($1)', [file]);
     console.log(`✓ ${file} erfolgreich`);
   }
 
