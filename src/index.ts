@@ -3,6 +3,8 @@ import express from 'express';
 import cors from 'cors';
 import morgan from 'morgan';
 import { createServer } from 'http';
+import { connectDB } from './config/db';
+import { connectRedis } from './config/redis';
 
 import { sessionRoutes } from './services/sessions/routes';
 import { historyRoutes } from './services/history/routes';
@@ -43,7 +45,17 @@ app.use(errorHandler);
 setupWebSocketServer(httpServer);
 
 // ── Start ─────────────────────────────────────────────────────────
-httpServer.listen(PORT, () => {
-  console.info(`Server läuft auf http://localhost:${PORT}`);
-  console.info(`WebSocket läuft auf ws://localhost:${PORT}/sync`);
+async function start() {
+  await connectDB();
+  await connectRedis();
+
+  httpServer.listen(PORT, () => {
+    console.log(`Server läuft auf Port ${PORT}`);
+    console.log(`WebSocket-Sync: ws://localhost:${PORT}/sync`);
+  });
+}
+
+start().catch(err => {
+  console.error('Server konnte nicht starten:', err.message);
+  process.exit(1);
 });
