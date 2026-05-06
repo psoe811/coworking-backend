@@ -9,15 +9,10 @@ import { setupWSConnection } from 'y-websocket/bin/utils';
 // Nimmt den HTTP-Server entgegen und hängt den WebSocket-Server daran.
 // Beide teilen sich so denselben Port (3000) — kein zweiter Port nötig.
 export function setupWebSocketServer(server: Server): void {
-  // TODO M4: Yjs y-websocket Server einbinden
-  // - y-websocket Provider initialisieren (verwaltet Yjs-Dokumente serverseitig)
-  // - Pro Session-ID ein eigenes Yjs-Dokument verwalten (Isolation zwischen Sessions)
-  // - WebSocket-Verbindungen auf den Pfad /sync routen
-  
-  // WebSocket anlegen
+  // WebSocket-Server: nimmt keine eigenen Verbindungen an, bekommt sie manuell übergeben
   const wss = new WebSocketServer({ noServer: true });
 
-  // Event-Listener auf server
+  // Nur Verbindungen auf /sync/:sessionId akzeptieren, alle anderen sofort schließen
   server.on('upgrade', (request, socket, head) => {
     if (!request.url?.startsWith('/sync/')){
       socket.destroy();
@@ -28,6 +23,7 @@ export function setupWebSocketServer(server: Server): void {
     });
   });
 
+  // Pro Verbindung: Session-ID extrahieren, Yjs-Dokument zuweisen, Verbindung loggen
   wss.on('connection', (ws, request) => {
     const sessionId = request.url?.replace('/sync/', '') ?? 'unknown';
 
