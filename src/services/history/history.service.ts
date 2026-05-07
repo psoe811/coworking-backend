@@ -46,3 +46,42 @@ export function getVersion(
             v.versionNumber === versionNumber
     );
 }
+
+export function getDiff(
+    sessionId: string,
+    from: number,
+    to: number
+) {
+    const v1 = getVersion(sessionId, from);
+    const v2 = getVersion(sessionId, to);
+
+    if (!v1 || !v2) {
+        return undefined;
+    }
+
+    const oldLines = v1.content.split('\n');
+    const newLines = v2.content.split('\n');
+
+    const diff: string[] = [];
+
+    for (let i = 0; i < Math.max(oldLines.length, newLines.length); i++) {
+        const oldLine = oldLines[i];
+        const newLine = newLines[i];
+
+        if (oldLine !== newLine) {
+            if (oldLine !== undefined) {
+                diff.push(`- ${oldLine}`);
+            }
+
+            if (newLine !== undefined) {
+                diff.push(`+ ${newLine}`);
+            }
+        }
+    }
+
+    return {
+        from,
+        to,
+        diff,
+    };
+}
