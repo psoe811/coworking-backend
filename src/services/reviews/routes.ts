@@ -1,12 +1,16 @@
-// Peer-Review-Service: ermöglicht strukturiertes gegenseitiges Feedback zwischen User
+// Peer-Review-Service: ermöglicht strukturiertes gegenseitiges Feedback zwischen Usern.
 // Ein Review wird angefragt, ein anderer Nutzer gibt Feedback darauf.
 // Routen werden in app.ts unter /api eingebunden.
+
 import { Router, Request, Response, NextFunction } from 'express';
-import { db } from '../../config/db';
+import {
+    addFeedback,
+    createReview,
+    getReview,
+    sessionExists,
+} from './review.service';
 
 export const reviewRoutes = Router();
-
-
 
 // POST /api/reviews
 // Neue Review-Anfrage erstellen
@@ -23,16 +27,20 @@ reviewRoutes.post('/reviews', async (req: Request, res: Response, next: NextFunc
             });
         }
 
-        const result = await db.query(
-            `
-      INSERT INTO reviews (session_id, reviewer_id, status, feedback)
-      VALUES ($1, $2, 'offen', NULL)
-      RETURNING id, session_id, reviewer_id, status, feedback, created_at
-      `,
-            [sessionId, reviewerId]
-        );
+        const exists = await sessionExists(sessionId);
 
-        return res.status(201).json(result.rows[0]);
+        if (!exists) {
+            return res.status(404).json({
+                error: {
+                    message: 'Session nicht gefunden',
+                    status: 404,
+                },
+            });
+        }
+
+        const review = await createReview(sessionId, reviewerId);
+
+        return res.status(201).json(review);
     } catch (err) {
         return next(err);
     }
@@ -54,18 +62,9 @@ reviewRoutes.post('/reviews/:id/feedback', async (req: Request, res: Response, n
             });
         }
 
-        const result = await db.query(
-            `
-      UPDATE reviews
-      SET feedback = $1,
-          status = 'abgeschlossen'
-      WHERE id = $2
-      RETURNING id, session_id, reviewer_id, status, feedback, created_at
-      `,
-            [feedback.trim(), id]
-        );
+        const review = await addFeedback(id, feedback);
 
-        if (result.rows.length === 0) {
+        if (!review) {
             return res.status(404).json({
                 error: {
                     message: 'Review nicht gefunden',
@@ -74,7 +73,7 @@ reviewRoutes.post('/reviews/:id/feedback', async (req: Request, res: Response, n
             });
         }
 
-        return res.json(result.rows[0]);
+        return res.json(review);
     } catch (err) {
         return next(err);
     }
@@ -82,20 +81,13 @@ reviewRoutes.post('/reviews/:id/feedback', async (req: Request, res: Response, n
 
 // GET /api/reviews/:id
 // Status und Inhalt eines Reviews abrufen
-reviewRoutes.get('/reviews/:id', async (req, res, next) => {
+reviewRoutes.get('/reviews/:id', async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { id } = req.params;
 
-        const result = await db.query(
-            `
-      SELECT id, session_id, reviewer_id, status, feedback, created_at
-      FROM reviews
-      WHERE id = $1
-      `,
-            [id]
-        );
+        const review = await getReview(id);
 
-        if (result.rows.length === 0) {
+        if (!review) {
             return res.status(404).json({
                 error: {
                     message: 'Review nicht gefunden',
@@ -104,7 +96,7 @@ reviewRoutes.get('/reviews/:id', async (req, res, next) => {
             });
         }
 
-        return res.json(result.rows[0]);
+        return res.json(review);
     } catch (err) {
         return next(err);
     }
