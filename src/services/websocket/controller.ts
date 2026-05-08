@@ -1,20 +1,13 @@
-// WebSocket-Controller: richtet den Echtzeit-Kanal für Kollaboration ein.
-// Wird in index.ts aufgerufen bevor der Server startet.
-// WebSocket ermöglicht eine dauerhafte Verbindung — der Server kann jederzeit Nachrichten
-// an den Browser schicken ohne dass dieser erst fragen muss (anders als bei HTTP).
 import { Server } from 'http';
 import { WebSocketServer } from 'ws';
 import { setupWSConnection } from 'y-websocket/bin/utils';
+import { redis } from '../../config/redis';
 
-// Nimmt den HTTP-Server entgegen und hängt den WebSocket-Server daran.
-// Beide teilen sich so denselben Port (3000) — kein zweiter Port nötig.
 export function setupWebSocketServer(server: Server): void {
-  // WebSocket-Server: nimmt keine eigenen Verbindungen an, bekommt sie manuell übergeben
   const wss = new WebSocketServer({ noServer: true });
 
-  // Nur Verbindungen auf /sync/:sessionId akzeptieren, alle anderen sofort schließen
   server.on('upgrade', (request, socket, head) => {
-    if (!request.url?.startsWith('/sync/')){
+    if (!request.url?.startsWith('/sync/')) {
       socket.destroy();
       return;
     }
@@ -23,18 +16,25 @@ export function setupWebSocketServer(server: Server): void {
     });
   });
 
-  // Pro Verbindung: Session-ID extrahieren, Yjs-Dokument zuweisen, Verbindung loggen
   wss.on('connection', (ws, request) => {
     const sessionId = request.url?.replace('/sync/', '') ?? 'unknown';
+    const userId = 'dev-user';
 
-    console.log(`[WS] connect | session: ${sessionId}`);
+    console.log(`[WS] connect | session: ${sessionId} | user: ${userId}`);
 
-    setupWSConnection(ws, request, { docName: sessionId, gc: true});
+    // Teil B — Nutzer zu Redis hinzufügen:
+    redis.sadd(`session:${sessionId}:users`, userId)
+      .then(() => console.log(`[Redis] SADD session:${sessionId}:users ${userId} ✅`))
+      .catch((err) => console.error(`[Redis] SADD Fehler:`, err));
+
+    setupWSConnection(ws, request, { docName: sessionId, gc: true });
 
     ws.on('close', () => {
-      console.log(`[WS] disconnect | session: ${sessionId}`);
+      console.log(`[WS] disconnect | session: ${sessionId} | user: ${userId}`);
+
+      redis.srem(`session:${sessionId}:users`, userId)
+        .then(() => console.log(`[Redis] SREM session:${sessionId}:users ${userId} ✅`))
+        .catch((err) => console.error(`[Redis] SREM Fehler:`, err));
     });
   });
-
-
 }
