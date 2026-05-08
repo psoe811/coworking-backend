@@ -22,10 +22,10 @@ export function setupWebSocketServer(server: Server): void {
 
     console.log(`[WS] connect | session: ${sessionId} | user: ${userId}`);
 
-    // Teil B — Nutzer zu Redis hinzufügen:
+    // Teil B ??? Nutzer zu Redis hinzuf??gen:
     redis.sadd(`session:${sessionId}:users`, userId)
-      .then(() => console.log(`[Redis] SADD session:${sessionId}:users ${userId} ✅`))
-      .catch((err) => console.error(`[Redis] SADD Fehler:`, err));
+        .then(() => console.log(`[Redis] SADD session:${sessionId}:users ${userId} ???`))
+        .catch((err) => console.error(`[Redis] SADD Fehler:`, err));
 
     setupWSConnection(ws, request, { docName: sessionId, gc: true });
 
@@ -33,8 +33,8 @@ export function setupWebSocketServer(server: Server): void {
       console.log(`[WS] disconnect | session: ${sessionId} | user: ${userId}`);
 
       redis.srem(`session:${sessionId}:users`, userId)
-        .then(() => console.log(`[Redis] SREM session:${sessionId}:users ${userId} ✅`))
-        .catch((err) => console.error(`[Redis] SREM Fehler:`, err));
+          .then(() => console.log(`[Redis] SREM session:${sessionId}:users ${userId} ???`))
+          .catch((err) => console.error(`[Redis] SREM Fehler:`, err));
     });
   });
 }
