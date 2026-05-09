@@ -25,10 +25,10 @@
     // Erzeugt Source-Maps für die .d.ts Dateien
     "declarationMap": true,
     // Source-Maps für Debugging (Fehler zeigen auf .ts-Zeilen, nicht kompiliertes JS)
-    "sourceMap": true
+    "sourceMap": true,
+    "types": ["node", "jest"]
   },
   // Kompiliert alle .ts Dateien unter src/
   "include": ["src/**/*"],
-  // Test-Dateien und externe Pakete werden nicht kompiliert
-  "exclude": ["node_modules", "dist", "**/*.test.ts"]
+  "exclude": ["node_modules", "dist"]
 }
