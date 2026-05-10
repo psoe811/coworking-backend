@@ -3,12 +3,8 @@
 // Routen werden in app.ts unter /api eingebunden.
 
 import { Router, Request, Response, NextFunction } from 'express';
-import {
-    addFeedback,
-    createReview,
-    getReview,
-    sessionExists,
-} from './review.service';
+import { addFeedback, createReview, getReview, sessionExists, } from './review.service';
+import { broadcastToSession } from '../websocket/controller';
 
 export const reviewRoutes = Router();
 
@@ -16,12 +12,12 @@ export const reviewRoutes = Router();
 // Neue Review-Anfrage erstellen
 reviewRoutes.post('/reviews', async (req: Request, res: Response, next: NextFunction) => {
     try {
-        const { sessionId, reviewerId } = req.body;
+        const { sessionId, requesterId } = req.body;
 
-        if (!sessionId || !reviewerId) {
+        if (!sessionId || !requesterId) {
             return res.status(400).json({
                 error: {
-                    message: 'sessionId und reviewerId sind erforderlich',
+                    message: 'sessionId und requesterId sind erforderlich',
                     status: 400,
                 },
             });
@@ -38,7 +34,12 @@ reviewRoutes.post('/reviews', async (req: Request, res: Response, next: NextFunc
             });
         }
 
-        const review = await createReview(sessionId, reviewerId);
+        const review = await createReview(sessionId, requesterId);
+
+        broadcastToSession(sessionId, {
+            type: 'review.created',
+            payload: review,
+        });
 
         return res.status(201).json(review);
     } catch (err) {
@@ -51,7 +52,16 @@ reviewRoutes.post('/reviews', async (req: Request, res: Response, next: NextFunc
 reviewRoutes.post('/reviews/:id/feedback', async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { id } = req.params;
-        const { feedback } = req.body;
+        const { reviewerId, feedback } = req.body;
+
+        if (!reviewerId) {
+            return res.status(400).json({
+                error: {
+                    message: 'reviewerId ist erforderlich',
+                    status: 400,
+                },
+            });
+        }
 
         if (!feedback || typeof feedback !== 'string' || feedback.trim().length === 0) {
             return res.status(400).json({
@@ -62,7 +72,12 @@ reviewRoutes.post('/reviews/:id/feedback', async (req: Request, res: Response, n
             });
         }
 
-        const review = await addFeedback(id, feedback);
+        const review = await addFeedback(id, reviewerId, feedback);
+
+        broadcastToSession(review.session_id, {
+            type: 'review.feedback_added',
+            payload: review,
+        });
 
         if (!review) {
             return res.status(404).json({
