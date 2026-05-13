@@ -1,0 +1,138 @@
+// M5 — Session Manager Tests (REST-API)
+// Prüft POST /api/sessions und GET /api/sessions/:id.
+// DB und Redis werden gemockt — kein laufender Docker nötig.
+import request from 'supertest';
+import { app } from '../app';
+import { db } from '../config/db';
+import { redis } from '../config/redis';
+
+// db.query wird durch eine Jest-Funktion ersetzt, die wir pro Test mit Fake-Daten befüllen.
+jest.mock('../config/db', () => ({
+  db: { query: jest.fn() },
+}));
+
+// redis-Methoden werden ersetzt, damit keine echte Redis-Verbindung nötig ist.
+jest.mock('../config/redis', () => ({
+  redis: {
+    smembers: jest.fn(),
+    sadd: jest.fn().mockResolvedValue(1),
+    srem: jest.fn().mockResolvedValue(1),
+  },
+  connectRedis: jest.fn().mockResolvedValue(undefined),
+  subscriber: {
+    subscribe: jest.fn().mockResolvedValue(undefined),
+    on: jest.fn(),
+    unsubscribe: jest.fn(),
+  },
+  CHANNEL: {
+    sessionUpdates: jest.fn(),
+    activeUsers: jest.fn(),
+  },
+}));
+
+// Wiederverwendbare Fake-Session — entspricht dem was die DB zurückgeben würde.
+const FAKE_SESSION = {
+  id: 'abc-123-uuid',
+  name: 'test-session',
+  created_by: 'dev-user',
+  created_at: '2026-05-08T10:00:00.000Z',
+};
+
+describe('M5 — Session Manager (REST)', () => {
+
+  describe('POST /api/sessions', () => {
+    // Hauptpfad: Session mit allen Pflichtfeldern erstellen → DB schreibt, Server antwortet mit 201.
+    it('erstellt eine Session und gibt 201 zurück', async () => {
+      // Erster Query-Aufruf: INSERT sessions → gibt die neue Session zurück.
+      // Zweiter Query-Aufruf: INSERT documents → leeres Dokument für die Session anlegen.
+      (db.query as jest.Mock)
+        .mockResolvedValueOnce({ rows: [FAKE_SESSION] })
+        .mockResolvedValueOnce({ rows: [] });
+
+      const res = await request(app)
+        .post('/api/sessions')
+        .send({ name: 'test-session', created_by: 'dev-user' });
+
+      expect(res.status).toBe(201);
+      expect(res.body.id).toBe('abc-123-uuid');
+      expect(res.body.name).toBe('test-session');
+      expect(res.body.created_by).toBe('dev-user');
+      expect(res.body).toHaveProperty('created_at');
+    });
+
+    // Validierung: name ist Pflichtfeld — ohne es darf der Server nicht in die DB schreiben.
+    it('gibt 400 zurück wenn name fehlt', async () => {
+      const res = await request(app)
+        .post('/api/sessions')
+        .send({ created_by: 'dev-user' });
+
+      expect(res.status).toBe(400);
+    });
+
+    // Validierung: created_by ist Pflichtfeld — der Ersteller muss immer bekannt sein.
+    it('gibt 400 zurück wenn created_by fehlt', async () => {
+      const res = await request(app)
+        .post('/api/sessions')
+        .send({ name: 'test-session' });
+
+      expect(res.status).toBe(400);
+    });
+
+    // Edge Case: komplett leerer Body darf nicht zu einem 500-Absturz führen.
+    it('gibt 400 zurück bei leerem Body', async () => {
+      const res = await request(app)
+        .post('/api/sessions')
+        .send({});
+
+      expect(res.status).toBe(400);
+    });
+
+    // Robustheit: wenn die DB nicht erreichbar ist, muss der Server kontrolliert mit 500 antworten.
+    it('gibt 500 zurück bei Datenbankfehler', async () => {
+      (db.query as jest.Mock).mockRejectedValueOnce(new Error('DB nicht erreichbar'));
+
+      const res = await request(app)
+        .post('/api/sessions')
+        .send({ name: 'test-session', created_by: 'dev-user' });
+
+      expect(res.status).toBe(500);
+    });
+  });
+
+  describe('GET /api/sessions/:id', () => {
+    // Normalfall: Session existiert, aber gerade ist niemand per WebSocket verbunden.
+    it('gibt Session mit leerer Nutzerliste zurück', async () => {
+      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [FAKE_SESSION] });
+      // Redis gibt leeres Set zurück → active_users: []
+      (redis.smembers as jest.Mock).mockResolvedValueOnce([]);
+
+      const res = await request(app).get('/api/sessions/abc-123-uuid');
+
+      expect(res.status).toBe(200);
+      expect(res.body.id).toBe('abc-123-uuid');
+      expect(res.body.active_users).toEqual([]);
+    });
+
+    // M5-Kernfunktion: active_users zeigt alle gerade verbundenen WebSocket-Clients aus Redis.
+    it('gibt Session mit aktiven Nutzern zurück', async () => {
+      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [FAKE_SESSION] });
+      // Redis gibt zwei Nutzer zurück — wie es nach zwei WS-Connects aussehen würde.
+      (redis.smembers as jest.Mock).mockResolvedValueOnce(['dev-user', 'nutzer-2']);
+
+      const res = await request(app).get('/api/sessions/abc-123-uuid');
+
+      expect(res.status).toBe(200);
+      expect(res.body.active_users).toEqual(['dev-user', 'nutzer-2']);
+    });
+
+    // Fehlerfall: unbekannte UUID → DB gibt leeres Ergebnis → Server antwortet mit 404.
+    it('gibt 404 zurück wenn Session nicht existiert', async () => {
+      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [] });
+
+      const res = await request(app).get('/api/sessions/nicht-existent');
+
+      expect(res.status).toBe(404);
+    });
+  });
+
+});
