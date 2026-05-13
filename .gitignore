@@ -12,3 +12,6 @@ dist/
 
 # Claude Code interne Konfiguration und Worktrees — nicht für das Team relevant
 .claude/
+
+# macOS Systemdateien
+.DS_Store
