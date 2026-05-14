@@ -41,11 +41,35 @@ commentRoutes.get('/sessions/:id/comments', async (req: Request, res: Response) 
 
 // DELETE /comments/:id  – einzelnen Kommentar löschen
 commentRoutes.delete('/comments/:id', async (req: Request, res: Response) => {
-    const {  id } = req.params;
+    const {  id } = req.params; // Kommentar-ID aus URL extrahieren
+
+    // Aktuell eingeloggten User ermitteln
+    // Fallback 'dev-user' -> TODO M12 (Auth)
+    const author_id = (req as Request & { user?: { id: string}}).user?.id ?? 'dev-user';
 
     try {
+
+        // Schritt 1: Prüfen, ob Kommentar existiert 
+        const existing = await db.query(
+            `SELECT author_id FROM comments WHERE id = $1`, [id]
+        );
+        // Kommentar nicht gefunden (404)
+        if (existing.rows.length === 0) {
+            res.status(404).json({ error: 'Kommentar nicht gefunden'});
+            return;
+        }
+
+        // Schritt 2: Prüfen, ob anfragender User Autor des Kommentars ist
+        // Fremde Kommentare dürfen nicht gelöscht werden (403)
+        if (existing.rows[0].author_id !== author_id) {
+            res.status(403).json({ error:'Keine Berechtigung zum Löschen des Kommentars'});
+            return;
+        }
+
+        // Schritt 3: Wenn Kommentar existiert und User Autor des Kommentars ist -> Kommentar löschen
         await db.query(`DELETE FROM comments WHERE id = $1`, [id]);
-        res.status(204).send();
+        
+        res.status(204).send(); // Erfolgreich gelöscht (204), kein Inhalt zurück
     } catch (err) {
         res.status(500).json({ error: 'Kommentar konnte nicht gelöscht werden'});
     }
