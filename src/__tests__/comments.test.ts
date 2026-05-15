@@ -1,0 +1,123 @@
+// M8 — Kommentar-Service Tests (REST-API)
+// Prüft POST, GET und DELETE /api/comments bzw. /api/sessions/:id/comments.
+// DB und Redis werden gemockt — kein laufender Docker nötig.
+import request from 'supertest';
+import { app } from '../app';
+import { db } from '../config/db';
+
+// db.query wird durch eine Jest-Funktion ersetzt, die wir pro Test mit Fake-Daten befüllen.
+jest.mock('../config/db', () => ({
+  db: { query: jest.fn() },
+}));
+
+// Redis wird gemockt — kein echter Pub/Sub nötig im Test.
+jest.mock('../config/redis', () => ({
+  redis: {
+    publish: jest.fn().mockResolvedValue(1),
+  },
+  subscriber: {
+    on: jest.fn(),
+    psubscribe: jest.fn().mockResolvedValue(undefined),
+  },
+  connectRedis: jest.fn().mockResolvedValue(undefined),
+  CHANNEL: {
+    sessionUpdates: jest.fn(),
+    activeUsers: jest.fn(),
+  },
+}));
+
+// Wiederverwendbarer Fake-Kommentar — entspricht dem was die DB zurückgeben würde.
+const FAKE_COMMENT = {
+  id: 'comment-uuid-123',
+  session_id: 'session-uuid-456',
+  author_id: 'dev-user',
+  content: 'Testkommentar',
+  position: { line: 1, character: 1 },
+  created_at: '2026-05-15T10:00:00.000Z',
+};
+
+describe('M8 — Kommentar-Service (REST)', () => {
+
+  describe('POST /api/sessions/:id/comments', () => {
+    // Hauptpfad: Kommentar mit allen Pflichtfeldern erstellen → DB schreibt, Server antwortet mit 201.
+    it('erstellt einen Kommentar und gibt 201 zurück', async () => {
+      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [FAKE_COMMENT] });
+
+      const res = await request(app)
+        .post('/api/sessions/session-uuid-456/comments')
+        .send({ content: 'Testkommentar', position: { line: 1, character: 1 } });
+
+      expect(res.status).toBe(201);
+      expect(res.body.id).toBe('comment-uuid-123');
+      expect(res.body.content).toBe('Testkommentar');
+      expect(res.body.author_id).toBe('dev-user');
+    });
+
+    // Robustheit: wenn die DB nicht erreichbar ist, muss der Server kontrolliert mit 500 antworten.
+    it('gibt 500 zurück bei Datenbankfehler', async () => {
+      (db.query as jest.Mock).mockRejectedValueOnce(new Error('DB nicht erreichbar'));
+
+      const res = await request(app)
+        .post('/api/sessions/session-uuid-456/comments')
+        .send({ content: 'Testkommentar' });
+
+      expect(res.status).toBe(500);
+    });
+  });
+
+  describe('GET /api/sessions/:id/comments', () => {
+    // Normalfall: Session hat Kommentare → alle werden zurückgegeben.
+    it('gibt alle Kommentare einer Session zurück', async () => {
+      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [FAKE_COMMENT] });
+
+      const res = await request(app).get('/api/sessions/session-uuid-456/comments');
+
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveLength(1);
+      expect(res.body[0].id).toBe('comment-uuid-123');
+    });
+
+    // Edge Case: Session hat noch keine Kommentare → leeres Array, kein Fehler.
+    it('gibt leeres Array zurück wenn keine Kommentare existieren', async () => {
+      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [] });
+
+      const res = await request(app).get('/api/sessions/session-uuid-456/comments');
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual([]);
+    });
+  });
+
+  describe('DELETE /api/comments/:id', () => {
+    // Hauptpfad: eigener Kommentar wird gelöscht → 204.
+    it('löscht eigenen Kommentar und gibt 204 zurück', async () => {
+      // Erster Query: Kommentar holen → author_id stimmt mit dev-user überein.
+      (db.query as jest.Mock)
+        .mockResolvedValueOnce({ rows: [{ author_id: 'dev-user' }] })
+        .mockResolvedValueOnce({ rows: [] });
+
+      const res = await request(app).delete('/api/comments/comment-uuid-123');
+
+      expect(res.status).toBe(204);
+    });
+
+    // Berechtigungsprüfung: fremder Kommentar darf nicht gelöscht werden → 403.
+    it('gibt 403 zurück wenn der Kommentar einem anderen Nutzer gehört', async () => {
+      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [{ author_id: 'anderer-user' }] });
+
+      const res = await request(app).delete('/api/comments/comment-uuid-123');
+
+      expect(res.status).toBe(403);
+    });
+
+    // Fehlerfall: unbekannte UUID → DB gibt leeres Ergebnis → 404.
+    it('gibt 404 zurück wenn der Kommentar nicht existiert', async () => {
+      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [] });
+
+      const res = await request(app).delete('/api/comments/nicht-existent');
+
+      expect(res.status).toBe(404);
+    });
+  });
+
+});
