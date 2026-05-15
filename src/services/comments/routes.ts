@@ -4,10 +4,15 @@
 import { Request, Response, Router } from 'express';
 import { db } from '../../config/db';
 
+// POST-Handler
+import { redis } from '../../config/redis';
+
 export const commentRoutes = Router();
 
 
 // POST   /sessions/:id/comments  – neuen Kommentar an einer Stelle anlegen
+// Nach erfolgreichem Speichern wird Kommentar über Redis Pub/Sub an alle Websocket-Clients d. Session gesendet
+// Fallback 'dev-user' -> TODO M12 (Auth)
 commentRoutes.post('/sessions/:id/comments', async (req: Request, res: Response) => {
     const { id } = req.params;
     const { content, position } = req.body;
@@ -19,8 +24,17 @@ commentRoutes.post('/sessions/:id/comments', async (req: Request, res: Response)
             VALUES ($1, $2, $3, $4) RETURNING *`,
             [id, author_id, content, position ?? null]
         );
-        res.status(201).json(result.rows[0]);
+
+        const newComment = result.rows[0];
+        // Neuen Kommentar über Redis publishen
+        await redis.publish(
+            `session:${id}:updates`,
+            JSON.stringify({ type: 'new_comment', payload: newComment})
+        );
+        
+        res.status(201).json(newComment);
     } catch(err) {
+        console.error('POST Fehler:', err);
         res.status(500).json({ error: 'Kommentar konnte nicht gespeichert werden' });
     }
 });
