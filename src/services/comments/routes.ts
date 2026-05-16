@@ -10,9 +10,18 @@ import { redis } from '../../config/redis';
 export const commentRoutes = Router();
 
 
-// POST   /sessions/:id/comments  – neuen Kommentar an einer Stelle anlegen
-// Nach erfolgreichem Speichern wird Kommentar über Redis Pub/Sub an alle Websocket-Clients d. Session gesendet
-// Fallback 'dev-user' -> TODO M12 (Auth)
+/**
+ * @route   POST /api/sessions/:id/comments
+ * @desc    Neuen Kommentar an einer Dokumemt-Stelle anlegen
+ *          Nach erfolgreichem Speichern wird der Kommentar über Redis Pub/Sub
+ *          an alle WebSocket-Clients der Session gesendet
+ * @param   {string} id - Session-ID (URL-Parameter)
+ * @body    {string} content - Inhalt des Kommentars
+ * @body    {object} [position] - Position im Dokument { line, character }
+ * @returns {201} Neu angelegter Kommentar
+ * @returns {500} Datenbankfehler
+ * @todo    M12: 'dev-user'-Fallback durch echte Auth-Middleware ersetzen
+ */
 commentRoutes.post('/sessions/:id/comments', async (req: Request, res: Response) => {
     const { id } = req.params;
     const { content, position } = req.body;
@@ -39,7 +48,14 @@ commentRoutes.post('/sessions/:id/comments', async (req: Request, res: Response)
     }
 });
 
-// GET    /sessions/:id/comments  – alle Kommentare einer Session abrufen
+
+/**
+ * @route   GET /api/sessions/:id/comments
+ * @desc    Alle Kommentare einer Session abbrufen, sortiert nach Erstellungszeitpunkt
+ * @param   {string} id - Session-ID (URL-Parameter)
+ * @returns {200} Array aller Kommentare der Session (leer wenn keine vorhanden)
+ * @returns {500} Datenbankfehler
+ */
 commentRoutes.get('/sessions/:id/comments', async (req: Request, res: Response) => {
     const { id } = req.params;
 
@@ -53,7 +69,16 @@ commentRoutes.get('/sessions/:id/comments', async (req: Request, res: Response) 
     }
 });
 
-// DELETE /comments/:id  – einzelnen Kommentar löschen
+/**
+ * @route   DELETE /api/comments/:id
+ * @desc    Einzelnen Kommentar löschen. Nur der Autor des Kommentars darf ihn löschen
+ * @param   {string} id - Kommentar-ID (URL-Parameter)
+ * @returns {204} Erfolgreich gelöscht, kein Inhalt
+ * @returns {403} Anfragender User ist nicht der Autor
+ * @returns {404} Kommentar nicht gefunden
+ * @returns {500} Datenbankfehler
+ * @todo    M12: 'dev-user'-Fallback durch echte Auth-Middleware ersetzen
+ */
 commentRoutes.delete('/comments/:id', async (req: Request, res: Response) => {
     const {  id } = req.params; // Kommentar-ID aus URL extrahieren
 
@@ -63,7 +88,7 @@ commentRoutes.delete('/comments/:id', async (req: Request, res: Response) => {
 
     try {
 
-        // Schritt 1: Prüfen, ob Kommentar existiert 
+        // Schritt 1: Prüfen, ob Kommentar existiert
         const existing = await db.query(
             `SELECT author_id FROM comments WHERE id = $1`, [id]
         );
