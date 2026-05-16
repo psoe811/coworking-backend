@@ -74,11 +74,6 @@ reviewRoutes.post('/reviews/:id/feedback', async (req: Request, res: Response, n
 
         const review = await addFeedback(id, reviewerId, feedback);
 
-        broadcastToSession(review.session_id, {
-            type: 'review.feedback_added',
-            payload: review,
-        });
-
         if (!review) {
             return res.status(404).json({
                 error: {
@@ -87,6 +82,11 @@ reviewRoutes.post('/reviews/:id/feedback', async (req: Request, res: Response, n
                 },
             });
         }
+
+        broadcastToSession(review.session_id, {
+            type: 'review.feedback_added',
+            payload: review,
+        });
 
         return res.json(review);
     } catch (err) {
