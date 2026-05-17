@@ -11,8 +11,10 @@ const sessionConnections = new Map<string, Set<any>>();
 setPersistence({
   provider: null,
 
+  // Dokument laden + sofort bei Änderung speichern:
   bindState: async (sessionId: string, ydoc: Y.Doc) => {
     try {
+      // Snapshot laden:
       const result = await db.query(
         `SELECT content_snapshot FROM documents WHERE session_id = $1`,
         [sessionId]
@@ -26,8 +28,26 @@ setPersistence({
     } catch (err) {
       console.error(`[M6] Laden Fehler:`, err)
     }
+
+    // Sofort bei jeder Änderung speichern:
+    ydoc.on('update', async () => {
+      try {
+        const snapshot = Buffer.from(Y.encodeStateAsUpdate(ydoc))
+        await db.query(
+          `UPDATE documents 
+           SET content_snapshot = $1,
+               updated_at = NOW()
+           WHERE session_id = $2`,
+          [snapshot, sessionId]
+        )
+        console.log(`[M6] Live-Snapshot: ${sessionId} ✅`)
+      } catch (err) {
+        console.error(`[M6] Live-Snapshot Fehler:`, err)
+      }
+    })
   },
 
+  // Letzter Snapshot beim Session-Ende:
   writeState: async (sessionId: string, ydoc: Y.Doc) => {
     try {
       const snapshot = Buffer.from(Y.encodeStateAsUpdate(ydoc))
