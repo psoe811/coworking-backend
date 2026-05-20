@@ -259,27 +259,52 @@
 
     // ── Verbindung aufbauen ──────────────────────────────────
 
-    window.connect = function() {
-      myUserName = document.getElementById('userName').value || 'Anonym'
-      const sessionId = document.getElementById('sessionId').value
+   window.connect = async function() {
+  myUserName = document.getElementById('userName').value || 'Anonym'
+  const sessionId = document.getElementById('sessionId').value
 
-      if (!sessionId) {
-        alert('Bitte Session-ID eingeben!')
-        return
-      }
+  if (!sessionId) {
+    alert('Bitte Session-ID eingeben!')
+    return
+  }
 
-      addLog(`🚀 Verbinde als "${myUserName}" mit Session: ${sessionId}`)
+  // UUID prüfen:
+  const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+  if (!uuidRegex.test(sessionId)) {
+    status.textContent = '❌ Ungültige Session-ID!'
+    status.className = 'disconnected'
+    addLog('❌ Ungültige Session-ID!', '#ff0000')
+    return
+  }
 
-      // Yjs Dokument:
-      ydoc = new Y.Doc()
+  // Session prüfen:
+  try {
+    const response = await fetch(`http://localhost:3000/api/sessions/${sessionId}`)
+    if (!response.ok) {
+      status.textContent = '❌ Session existiert nicht!'
+      status.className = 'disconnected'
+      addLog('❌ Session nicht gefunden!', '#ff0000')
+      return
+    }
+  } catch (err) {
+    status.textContent = '❌ Server nicht erreichbar!'
+    status.className = 'disconnected'
+    addLog('❌ Server Fehler!', '#ff0000')
+    return
+  }
 
-      // WebSocket Verbindung:
-      provider = new WebsocketProvider(
-        'ws://localhost:3000/sync',
-        sessionId,
-        ydoc
-      )
+  addLog(`🚀 Verbinde als "${myUserName}" mit Session: ${sessionId}`)
 
+  // Yjs Dokument:
+  ydoc = new Y.Doc()
+
+  // WebSocket Verbindung:
+  provider = new WebsocketProvider(
+    'ws://localhost:3000/sync',
+    sessionId,
+    ydoc,
+    { disableBc: true }
+  )
       // Awareness — eigene Info setzen:
       myColor = getColor(ydoc.clientID % COLORS.length)
       provider.awareness.setLocalStateField('user', {
