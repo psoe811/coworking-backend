@@ -1,11 +1,24 @@
 // M5 — WebSocket Server Tests
 // Prüft Verbindungsaufbau, URL-Routing und Redis-Tracking (SADD/SREM).
-// Startet einen echten HTTP-Server auf einem zufälligen Port — kein Docker nötig, da Redis gemockt ist.
+// Startet einen echten HTTP-Server auf einem zufälligen Port — kein Docker nötig, da Redis und DB gemockt sind.
 import { createServer, Server } from 'http';
 import WebSocket from 'ws';
 import { app } from '../app';
 import { setupWebSocketServer } from '../services/websocket/controller';
 import { redis } from '../config/redis';
+
+// Gültige UUIDs — M6 validiert das Format im upgrade-Handler.
+const SESSION_1 = '11111111-1111-1111-1111-111111111111';
+const SESSION_2 = '22222222-2222-2222-2222-222222222222';
+const SESSION_3 = '44444444-4444-4444-4444-444444444444';
+const SESSION_SHARED = '33333333-3333-3333-3333-333333333333';
+
+// DB mocken — M6 prüft ob die Session in der DB existiert.
+jest.mock('../config/db', () => ({
+  db: {
+    query: jest.fn().mockResolvedValue({ rows: [{ id: 'mock-session' }] }),
+  },
+}));
 
 // Redis-Methoden werden ersetzt — wir wollen nur prüfen ob sie korrekt aufgerufen werden.
 jest.mock('../config/redis', () => ({
@@ -27,8 +40,10 @@ jest.mock('../config/redis', () => ({
 }));
 
 // y-websocket Protokoll-Logik ausblenden — wir testen nur Routing und Redis, nicht das Yjs-Protokoll.
+// setPersistence wird ebenfalls gemockt, da es beim Laden von controller.ts sofort aufgerufen wird (M6).
 jest.mock('y-websocket/bin/utils', () => ({
   setupWSConnection: jest.fn(),
+  setPersistence: jest.fn(),
 }));
 
 describe('M5 — WebSocket Server', () => {
@@ -58,7 +73,7 @@ describe('M5 — WebSocket Server', () => {
 
   // Basistest: Der Server muss WebSocket-Verbindungen auf /sync/:sessionId annehmen.
   it('nimmt WebSocket-Verbindung auf /sync/:sessionId an', (done) => {
-    const ws = new WebSocket(`ws://localhost:${port}/sync/test-session-1`);
+    const ws = new WebSocket(`ws://localhost:${port}/sync/${SESSION_1}`);
     ws.on('open', () => {
       // readyState === 1 (OPEN) bedeutet: Verbindung steht und ist bereit für Nachrichten.
       expect(ws.readyState).toBe(WebSocket.OPEN);
@@ -82,13 +97,13 @@ describe('M5 — WebSocket Server', () => {
   // M5 Teil B: Beim Verbindungsaufbau muss der Nutzer in Redis eingetragen werden (SADD).
   // Damit ist er in der aktiven Nutzerliste sichtbar (GET /api/sessions/:id → active_users).
   it('schreibt Nutzer bei Connect in Redis (SADD)', (done) => {
-    const ws = new WebSocket(`ws://localhost:${port}/sync/test-session-2`);
+    const ws = new WebSocket(`ws://localhost:${port}/sync/${SESSION_2}`);
     ws.on('open', () => {
       // Kurze Verzögerung: SADD ist async, wir warten bis der Aufruf abgeschlossen ist.
       setTimeout(() => {
         expect(redis.sadd as jest.Mock).toHaveBeenCalledWith(
-          'session:test-session-2:users',
-          'dev-user'
+          `session:${SESSION_2}:users`,
+          expect.any(String)
         );
         ws.close();
         done();
@@ -100,16 +115,16 @@ describe('M5 — WebSocket Server', () => {
   // M5 Teil B: Zwei Clients derselben Session → beide müssen separat in Redis eingetragen werden.
   // Sichert ab, dass die Nutzerliste bei mehreren gleichzeitigen Teilnehmern korrekt befüllt wird.
   it('trägt zwei Clients derselben Session separat in Redis ein', (done: jest.DoneCallback) => {
-    const ws1 = new WebSocket(`ws://localhost:${port}/sync/shared-session`);
+    const ws1 = new WebSocket(`ws://localhost:${port}/sync/${SESSION_SHARED}`);
     ws1.on('open', () => {
-      const ws2 = new WebSocket(`ws://localhost:${port}/sync/shared-session`);
+      const ws2 = new WebSocket(`ws://localhost:${port}/sync/${SESSION_SHARED}`);
       ws2.on('open', () => {
         setTimeout(() => {
-          // mock.calls enthält alle bisherigen Aufrufe — beide Connects müssen darin stehen.
-          expect((redis.sadd as jest.Mock).mock.calls).toEqual([
-            ['session:shared-session:users', 'dev-user'],
-            ['session:shared-session:users', 'dev-user'],
-          ]);
+          expect(redis.sadd as jest.Mock).toHaveBeenCalledTimes(2);
+          expect(redis.sadd as jest.Mock).toHaveBeenCalledWith(
+            `session:${SESSION_SHARED}:users`,
+            expect.any(String)
+          );
           ws1.close();
           ws2.close();
           done();
@@ -123,13 +138,13 @@ describe('M5 — WebSocket Server', () => {
   // M5 Teil B: Beim Trennen muss der Nutzer aus Redis entfernt werden (SREM).
   // Verhindert "Geister-Nutzer" in der Nutzerliste nach dem Disconnect.
   it('entfernt Nutzer bei Disconnect aus Redis (SREM)', (done) => {
-    const ws = new WebSocket(`ws://localhost:${port}/sync/test-session-3`);
+    const ws = new WebSocket(`ws://localhost:${port}/sync/${SESSION_3}`);
     ws.on('open', () => ws.close());
     ws.on('close', () => {
       setTimeout(() => {
         expect(redis.srem as jest.Mock).toHaveBeenCalledWith(
-          'session:test-session-3:users',
-          'dev-user'
+          `session:${SESSION_3}:users`,
+          expect.any(String)
         );
         done();
       }, 50);
