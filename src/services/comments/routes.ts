@@ -3,9 +3,7 @@
 // Routen werden in app.ts unter /api eingebunden.
 import { Request, Response, Router } from 'express';
 import { db } from '../../config/db';
-
-// POST-Handler
-import { redis } from '../../config/redis';
+import { broadcastToSession } from '../websocket/controller';
 
 export const commentRoutes = Router();
 
@@ -35,12 +33,7 @@ commentRoutes.post('/sessions/:id/comments', async (req: Request, res: Response)
         );
 
         const newComment = result.rows[0];
-        // Neuen Kommentar über Redis publishen
-        await redis.publish(
-            `session:${id}:updates`,
-            JSON.stringify({ type: 'new_comment', payload: newComment})
-        );
-        
+        broadcastToSession(id, { type: 'new_comment', payload: newComment });
         res.status(201).json(newComment);
     } catch(err) {
         console.error('POST Fehler:', err);
