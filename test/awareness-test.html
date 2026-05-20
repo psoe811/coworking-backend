@@ -303,6 +303,23 @@
         }
       })
 
+      provider.ws.onmessage = (event) => {
+        try {
+          const message = JSON.parse(event.data)
+
+          if (message.type === 'review.created') {
+            addLog(`📝 Neue Review-Anfrage: ${message.payload.requester_id}`, '#ff99ff')
+          }
+
+          if (message.type === 'review.feedback_added') {
+            addLog(`✅ Review abgeschlossen von: ${message.payload.reviewer_id}`, '#ff99ff')
+          }
+        } catch {
+          // Yjs sendet auch eigene binäre Nachrichten.
+          // Die ignorieren wir hier bewusst.
+        }
+      }
+
       // Yjs Text:
       yText = ydoc.getText('sql')
 
