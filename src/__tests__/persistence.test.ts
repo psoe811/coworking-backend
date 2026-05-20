@@ -141,6 +141,14 @@ describe('M6 — Sync-Persistenz (setPersistence Callbacks)', () => {
     });
   });
 
+  // ── Periodischer Snapshot-Timer ─────────────────────────────────────────────
+  // Abnahmekriterium M6: "Snapshot wird spätestens alle 30 Sekunden geschrieben"
+  // Die aktuelle Implementierung speichert per ydoc.on('update') bei jeder Änderung sofort —
+  // das übertrifft die 30-Sekunden-Anforderung. Ein expliziter setInterval ist daher nicht
+  // implementiert. Der folgende Test dient als Platzhalter falls ein periodischer Backup-Timer
+  // später ergänzt wird (z.B. für Sessions ohne Aktivität, die trotzdem snapshotten sollen).
+  it.todo('schreibt automatisch einen Snapshot spätestens alle 30 Sekunden (periodischer Timer via setInterval)');
+
   // ── writeState: Finaler Snapshot ────────────────────────────────────────────
 
   describe('writeState — Finalen Snapshot speichern', () => {

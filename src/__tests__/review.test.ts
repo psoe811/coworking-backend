@@ -114,9 +114,9 @@ describe('M9 — Peer Review Workflow', () => {
                 status: 'abgeschlossen',
             };
 
-            (db.query as jest.Mock).mockResolvedValueOnce({
-                rows: [updatedReview],
-            });
+            (db.query as jest.Mock)
+                .mockResolvedValueOnce({ rows: [{ id: 'review-123' }] }) // Schritt 1: → in_review
+                .mockResolvedValueOnce({ rows: [updatedReview] });        // Schritt 2: → abgeschlossen
 
             const res = await request(app)
                 .post('/api/reviews/review-123/feedback')
@@ -189,6 +189,19 @@ describe('M9 — Peer Review Workflow', () => {
 
             expect(res.status).toBe(404);
         });
+
+        // Abnahmekriterium M9 #3: Status-Workflow offen → in_review → abgeschlossen.
+        // GET muss den Zwischenstatus in_review korrekt zurückgeben.
+        it('gibt Status in_review zurück wenn der Reviewer bereits begonnen hat', async () => {
+            const inReviewEntry = { ...FAKE_REVIEW, status: 'in_review', reviewer_id: 'user-2' };
+            (db.query as jest.Mock).mockResolvedValueOnce({ rows: [inReviewEntry] });
+
+            const res = await request(app).get('/api/reviews/review-123');
+
+            expect(res.status).toBe(200);
+            expect(res.body.status).toBe('in_review');
+            expect(res.body.reviewer_id).toBe('user-2');
+        });
     });
 
     // ── Status-Workflow Tests ──────────────────────────────────────────────────
@@ -214,7 +227,9 @@ describe('M9 — Peer Review Workflow', () => {
                 reviewer_id: 'user-2',
                 feedback: 'Alles korrekt',
             };
-            (db.query as jest.Mock).mockResolvedValueOnce({ rows: [completed] });
+            (db.query as jest.Mock)
+                .mockResolvedValueOnce({ rows: [{ id: 'review-123' }] })
+                .mockResolvedValueOnce({ rows: [completed] });
 
             const res = await request(app)
                 .post('/api/reviews/review-123/feedback')
@@ -227,7 +242,9 @@ describe('M9 — Peer Review Workflow', () => {
 
         it('Feedback mit führenden und nachgestellten Leerzeichen wird angenommen (wird getrimmt)', async () => {
             const completed = { ...FAKE_REVIEW, status: 'abgeschlossen', reviewer_id: 'user-2', feedback: 'Sieht gut aus' };
-            (db.query as jest.Mock).mockResolvedValueOnce({ rows: [completed] });
+            (db.query as jest.Mock)
+                .mockResolvedValueOnce({ rows: [{ id: 'review-123' }] })
+                .mockResolvedValueOnce({ rows: [completed] });
 
             const res = await request(app)
                 .post('/api/reviews/review-123/feedback')
@@ -243,6 +260,33 @@ describe('M9 — Peer Review Workflow', () => {
 
             expect(res.status).toBe(400);
         });
+
+        // Abnahmekriterium M9 #3: vollständiger Drei-Stufen-Workflow.
+        // HINWEIS: Erfordert Update in review.service.ts — addFeedback muss zwei DB-Queries ausführen:
+        //   1) UPDATE reviews SET status = 'in_review', reviewer_id = $1 WHERE id = $2
+        //   2) UPDATE reviews SET feedback = $1, status = 'abgeschlossen' WHERE id = $2
+        it('durchläuft intern den Status in_review bevor abgeschlossen gesetzt wird', async () => {
+            const inReview  = { ...FAKE_REVIEW, status: 'in_review',     reviewer_id: 'user-2' };
+            const completed = { ...FAKE_REVIEW, status: 'abgeschlossen', reviewer_id: 'user-2', feedback: 'LGTM' };
+
+            (db.query as jest.Mock)
+                .mockResolvedValueOnce({ rows: [inReview] })   // Schritt 1: → in_review
+                .mockResolvedValueOnce({ rows: [completed] }); // Schritt 2: → abgeschlossen
+
+            const res = await request(app)
+                .post('/api/reviews/review-123/feedback')
+                .send({ reviewerId: 'user-2', feedback: 'LGTM' });
+
+            expect(res.status).toBe(200);
+            expect(res.body.status).toBe('abgeschlossen');
+
+            // Zwei DB-Queries müssen ausgeführt worden sein.
+            expect(db.query).toHaveBeenCalledTimes(2);
+
+            // Der erste Query muss den in_review-Status setzen.
+            const firstSql = (db.query as jest.Mock).mock.calls[0][0] as string;
+            expect(firstSql).toContain('in_review');
+        });
     });
 
     // ── Broadcast-Tests ───────────────────────────────────────────────────────
@@ -257,7 +301,9 @@ describe('M9 — Peer Review Workflow', () => {
                 reviewer_id: 'user-2',
                 feedback: 'LGTM',
             };
-            (db.query as jest.Mock).mockResolvedValueOnce({ rows: [completed] });
+            (db.query as jest.Mock)
+                .mockResolvedValueOnce({ rows: [{ id: 'review-123' }] })
+                .mockResolvedValueOnce({ rows: [completed] });
 
             await request(app)
                 .post('/api/reviews/review-123/feedback')
@@ -285,6 +331,54 @@ describe('M9 — Peer Review Workflow', () => {
                 .send({ feedback: 'Test' }); // reviewerId fehlt
 
             expect(broadcastToSession).not.toHaveBeenCalled();
+        });
+    });
+
+    // ── Versions-Bindung ──────────────────────────────────────────────────────
+    // Abnahmekriterium M9 #4: Review ist an eine Session und optional eine Version gebunden.
+    // HINWEIS: Erfordert Erweiterung in review.service.ts (createReview) und routes.ts:
+    //   - createReview muss versionId als optionalen Parameter akzeptieren
+    //   - INSERT INTO reviews (..., version_id) VALUES (..., $3)
+    //   - RETURNING muss version_id einschließen
+
+    describe('Versions-Bindung', () => {
+        it('erstellt eine Review die optional an eine Version gebunden ist', async () => {
+            const reviewWithVersion = { ...FAKE_REVIEW, version_id: 'version-uuid-1' };
+            (db.query as jest.Mock)
+                .mockResolvedValueOnce({ rows: [FAKE_SESSION] })
+                .mockResolvedValueOnce({ rows: [reviewWithVersion] });
+
+            const res = await request(app)
+                .post('/api/reviews')
+                .send({ sessionId: 'session-abc', requesterId: 'user-1', versionId: 'version-uuid-1' });
+
+            expect(res.status).toBe(201);
+            expect(res.body.version_id).toBe('version-uuid-1');
+        });
+
+        it('erstellt eine Review ohne version_id wenn keine Version angegeben wird', async () => {
+            (db.query as jest.Mock)
+                .mockResolvedValueOnce({ rows: [FAKE_SESSION] })
+                .mockResolvedValueOnce({ rows: [FAKE_REVIEW] });
+
+            const res = await request(app)
+                .post('/api/reviews')
+                .send({ sessionId: 'session-abc', requesterId: 'user-1' });
+
+            expect(res.status).toBe(201);
+            // version_id soll nicht im Response auftauchen wenn nicht angegeben
+            expect(res.body.version_id).toBeUndefined();
+        });
+
+        it('GET gibt version_id zurück wenn die Review an eine Version gebunden ist', async () => {
+            (db.query as jest.Mock).mockResolvedValueOnce({
+                rows: [{ ...FAKE_REVIEW, version_id: 'version-uuid-1' }],
+            });
+
+            const res = await request(app).get('/api/reviews/review-123');
+
+            expect(res.status).toBe(200);
+            expect(res.body.version_id).toBe('version-uuid-1');
         });
     });
 });

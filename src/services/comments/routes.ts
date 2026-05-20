@@ -25,6 +25,11 @@ commentRoutes.post('/sessions/:id/comments', async (req: Request, res: Response)
     const { content, position } = req.body;
     const author_id = (req as Request & { user?: { id: string }}).user?.id ?? 'dev-user';
 
+    if (!content || content.trim().length === 0) {
+        res.status(400).json({ error: 'content ist ein Pflichtfeld' });
+        return;
+    }
+
     try {
         const result = await db.query(
             `INSERT INTO comments (session_id, author_id, content, position)

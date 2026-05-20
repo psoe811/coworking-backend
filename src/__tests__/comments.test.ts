@@ -95,6 +95,26 @@ describe('M8 — Kommentar-Service (REST)', () => {
 
       expect(broadcastToSession).not.toHaveBeenCalled();
     });
+
+    // Abnahmekriterium M8: content ist Pflichtfeld — ohne Inhalt kein Kommentar.
+    // HINWEIS: Erfordert Validierung in comments/routes.ts:
+    //   if (!content || content.trim().length === 0) return res.status(400).json(...)
+    it('gibt 400 zurück wenn content fehlt', async () => {
+      const res = await request(app)
+        .post('/api/sessions/session-uuid-456/comments')
+        .send({ position: { line: 1, character: 1 } });
+
+      expect(res.status).toBe(400);
+    });
+
+    // Nur aus Leerzeichen bestehender content ist kein gültiger Kommentar.
+    it('gibt 400 zurück wenn content nur aus Leerzeichen besteht', async () => {
+      const res = await request(app)
+        .post('/api/sessions/session-uuid-456/comments')
+        .send({ content: '   ', position: { line: 1, character: 1 } });
+
+      expect(res.status).toBe(400);
+    });
   });
 
   describe('GET /api/sessions/:id/comments', () => {
