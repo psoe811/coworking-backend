@@ -190,4 +190,101 @@ describe('M9 — Peer Review Workflow', () => {
             expect(res.status).toBe(404);
         });
     });
+
+    // ── Status-Workflow Tests ──────────────────────────────────────────────────
+    // Abnahmekriterium M9 #3: Status wechselt korrekt durch alle Stufen.
+
+    describe('Status-Workflow', () => {
+        it('neu erstellte Review hat immer den Status "offen"', async () => {
+            (db.query as jest.Mock)
+                .mockResolvedValueOnce({ rows: [FAKE_SESSION] })
+                .mockResolvedValueOnce({ rows: [{ ...FAKE_REVIEW, status: 'offen' }] });
+
+            const res = await request(app)
+                .post('/api/reviews')
+                .send({ sessionId: 'session-abc', requesterId: 'user-1' });
+
+            expect(res.body.status).toBe('offen');
+        });
+
+        it('nach Feedback hat die Review Status "abgeschlossen", reviewer_id und feedback sind gesetzt', async () => {
+            const completed = {
+                ...FAKE_REVIEW,
+                status: 'abgeschlossen',
+                reviewer_id: 'user-2',
+                feedback: 'Alles korrekt',
+            };
+            (db.query as jest.Mock).mockResolvedValueOnce({ rows: [completed] });
+
+            const res = await request(app)
+                .post('/api/reviews/review-123/feedback')
+                .send({ reviewerId: 'user-2', feedback: 'Alles korrekt' });
+
+            expect(res.body.status).toBe('abgeschlossen');
+            expect(res.body.reviewer_id).toBe('user-2');
+            expect(res.body.feedback).toBe('Alles korrekt');
+        });
+
+        it('Feedback mit führenden und nachgestellten Leerzeichen wird angenommen (wird getrimmt)', async () => {
+            const completed = { ...FAKE_REVIEW, status: 'abgeschlossen', reviewer_id: 'user-2', feedback: 'Sieht gut aus' };
+            (db.query as jest.Mock).mockResolvedValueOnce({ rows: [completed] });
+
+            const res = await request(app)
+                .post('/api/reviews/review-123/feedback')
+                .send({ reviewerId: 'user-2', feedback: '  Sieht gut aus  ' });
+
+            expect(res.status).toBe(200);
+        });
+
+        it('Feedback das nur aus Leerzeichen besteht wird abgelehnt (400)', async () => {
+            const res = await request(app)
+                .post('/api/reviews/review-123/feedback')
+                .send({ reviewerId: 'user-2', feedback: '     ' });
+
+            expect(res.status).toBe(400);
+        });
+    });
+
+    // ── Broadcast-Tests ───────────────────────────────────────────────────────
+    // Abnahmekriterium M9 #1: Nutzer B erhält WebSocket-Benachrichtigung.
+
+    describe('WebSocket-Broadcasts', () => {
+        it('sendet nach Feedback-Abgabe einen Broadcast mit Typ "review.feedback_added"', async () => {
+            const completed = {
+                ...FAKE_REVIEW,
+                session_id: 'session-abc',
+                status: 'abgeschlossen',
+                reviewer_id: 'user-2',
+                feedback: 'LGTM',
+            };
+            (db.query as jest.Mock).mockResolvedValueOnce({ rows: [completed] });
+
+            await request(app)
+                .post('/api/reviews/review-123/feedback')
+                .send({ reviewerId: 'user-2', feedback: 'LGTM' });
+
+            expect(broadcastToSession).toHaveBeenCalledWith('session-abc', {
+                type: 'review.feedback_added',
+                payload: completed,
+            });
+        });
+
+        it('sendet keinen Broadcast wenn das Review beim Feedback nicht gefunden wird', async () => {
+            (db.query as jest.Mock).mockResolvedValueOnce({ rows: [] });
+
+            await request(app)
+                .post('/api/reviews/nicht-da/feedback')
+                .send({ reviewerId: 'user-2', feedback: 'Test' });
+
+            expect(broadcastToSession).not.toHaveBeenCalled();
+        });
+
+        it('sendet keinen Broadcast wenn ein Pflichtfeld fehlt (400-Pfad)', async () => {
+            await request(app)
+                .post('/api/reviews/review-123/feedback')
+                .send({ feedback: 'Test' }); // reviewerId fehlt
+
+            expect(broadcastToSession).not.toHaveBeenCalled();
+        });
+    });
 });

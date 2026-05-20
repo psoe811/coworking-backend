@@ -26,6 +26,13 @@ jest.mock('../config/redis', () => ({
   },
 }));
 
+// WebSocket-Controller mocken damit broadcastToSession-Aufrufe überprüft werden können.
+jest.mock('../services/websocket/controller', () => ({
+  broadcastToSession: jest.fn(),
+}));
+
+import { broadcastToSession } from '../services/websocket/controller';
+
 // Wiederverwendbarer Fake-Kommentar — entspricht dem was die DB zurückgeben würde.
 const FAKE_COMMENT = {
   id: 'comment-uuid-123',
@@ -62,6 +69,31 @@ describe('M8 — Kommentar-Service (REST)', () => {
         .send({ content: 'Testkommentar' });
 
       expect(res.status).toBe(500);
+    });
+
+    // Abnahmekriterium M8 #1: Kommentar anlegen → erscheint sofort bei allen anderen Nutzern.
+    it('sendet nach erfolgreichem Speichern einen WebSocket-Broadcast an die Session', async () => {
+      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [FAKE_COMMENT] });
+
+      await request(app)
+        .post('/api/sessions/session-uuid-456/comments')
+        .send({ content: 'Testkommentar', position: { line: 1, character: 1 } });
+
+      expect(broadcastToSession).toHaveBeenCalledWith(
+        'session-uuid-456',
+        expect.objectContaining({ type: 'new_comment', payload: FAKE_COMMENT })
+      );
+    });
+
+    // Sicherheitscheck: bei einem DB-Fehler darf kein halbfertiger Broadcast rausgehen.
+    it('sendet keinen Broadcast wenn die Datenbank einen Fehler wirft', async () => {
+      (db.query as jest.Mock).mockRejectedValueOnce(new Error('DB nicht erreichbar'));
+
+      await request(app)
+        .post('/api/sessions/session-uuid-456/comments')
+        .send({ content: 'Testkommentar' });
+
+      expect(broadcastToSession).not.toHaveBeenCalled();
     });
   });
 
