@@ -128,7 +128,9 @@ export function setupWebSocketServer(server: Server): void {
   wss.on('connection', (ws, request) => {
     const sessionId = request.url?.replace(/\/sync\/([^?]*).*/, '$1') ?? 'unknown';
     const authRequest = request as typeof request & { authUserId?: string };
-    const userId = authRequest.authUserId ?? `user-${Math.random().toString(36).substr(2, 9)}`;
+   // NEU:
+const urlParams = new URLSearchParams(request.url?.split('?')[1] ?? '');
+const userId = authRequest.authUserId ?? urlParams.get('userId') ?? `user-${Math.random().toString(36).substr(2, 9)}`;
 
     console.log(`[WS] connect | session: ${sessionId} | user: ${userId}`);
 
