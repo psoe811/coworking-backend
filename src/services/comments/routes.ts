@@ -23,7 +23,7 @@ export const commentRoutes = Router();
 commentRoutes.post('/sessions/:id/comments', async (req: Request, res: Response) => {
     const { id } = req.params;
     const { content, position } = req.body;
-    const author_id = (req as Request & { user?: { id: string }}).user?.id ?? 'dev-user';
+    const author_id = req.user?.id ?? 'dev-user';
 
     if (!content || content.trim().length === 0) {
         res.status(400).json({ error: 'content ist ein Pflichtfeld' });
@@ -82,7 +82,7 @@ commentRoutes.delete('/comments/:id', async (req: Request, res: Response) => {
 
     // Aktuell eingeloggten User ermitteln
     // Fallback 'dev-user' -> TODO M12 (Auth)
-    const author_id = (req as Request & { user?: { id: string}}).user?.id ?? 'dev-user';
+    const author_id = req.user?.id ?? 'dev-user';
 
     try {
 

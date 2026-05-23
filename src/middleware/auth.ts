@@ -1,17 +1,64 @@
-// Authentifizierungs-Middleware: läuft vor jeder /api-Route (registriert in app.ts).
-// Middleware-Muster: (req, res, next) — Funktion liest/verändert die Anfrage, ruft dann next()
-// um die Anfrage an die nächste Funktion in der Kette weiterzugeben.
 import { Request, Response, NextFunction } from 'express';
+import { AuthUser } from '../types/auth';
 
-// TODO M12: echte Token-Validierung gegen Projekt 1 / CAS
-// Aktuell: Platzhalter — jede Anfrage gilt automatisch als eingeloggt.
-// Ziel M12: Bearer-Token aus dem Authorization-Header lesen, gegen Projekt-1-Auth validieren,
-// und dann die echte User-ID + Name ins req.user-Objekt schreiben.
-export const authMiddleware = (req: Request, _res: Response, next: NextFunction): void => {
-  // Hängt einen festen Dummy-Nutzer an das Request-Objekt.
-  // Alle nachfolgenden Route-Handler können über req.user auf den eingeloggten Nutzer zugreifen.
-  (req as Request & { user?: { id: string; name: string } }).user = { id: 'dev-user', name: 'Dev User' };
+// ── Adapter ──────────────────────────────────────────────────────────────────
+// Einzige Stelle die angepasst werden muss sobald Projekt 1 ihr Response-Format nennt.
+// Alle gängigen Feldnamen sind als Alternativen hinterlegt (??-Kette).
+function mapToAuthUser(raw: unknown): AuthUser {
+  const r = raw as Record<string, unknown>;
+  return {
+    id:   String(r.userId   ?? r.sub         ?? r.id       ?? 'unknown'),
+    name: String(r.name     ?? r.displayName ?? r.username ?? 'Unbekannt'),
+  };
+}
 
-  // next() übergibt die Anfrage an den nächsten Handler — ohne diesen Aufruf hängt die Anfrage.
+// Validiert einen Token gegen AUTH_SERVICE_URL.
+// Gibt null zurück wenn der Token ungültig oder abgelaufen ist.
+export async function validateToken(token: string, serviceUrl: string): Promise<AuthUser | null> {
+  try {
+    const response = await fetch(serviceUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+    });
+    if (!response.ok) return null;
+    return mapToAuthUser(await response.json());
+  } catch {
+    return null;
+  }
+}
+
+const DEV_USER: AuthUser = { id: 'dev-user', name: 'Dev User' };
+
+// ── Middleware ────────────────────────────────────────────────────────────────
+// Ohne AUTH_SERVICE_URL (Entwicklung/Test): Fallback-Nutzer, keine 401.
+// Mit AUTH_SERVICE_URL (Produktion): Bearer-Token aus Authorization-Header validieren.
+export const authMiddleware = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> => {
+  const serviceUrl = process.env.AUTH_SERVICE_URL;
+
+  if (!serviceUrl) {
+    req.user = DEV_USER;
+    return next();
+  }
+
+  const authHeader = req.headers.authorization;
+  if (!authHeader?.startsWith('Bearer ')) {
+    res.status(401).json({ error: { message: 'Kein Token angegeben', status: 401 } });
+    return;
+  }
+
+  const token = authHeader.slice(7);
+  const user = await validateToken(token, serviceUrl);
+
+  if (!user) {
+    res.status(401).json({ error: { message: 'Ungültiger oder abgelaufener Token', status: 401 } });
+    return;
+  }
+
+  req.user = user;
   next();
 };

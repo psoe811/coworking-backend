@@ -43,8 +43,9 @@ describe('M3 — API Gateway', () => {
   });
 
   describe('Auth-Middleware', () => {
-    // Die Auth-Middleware ist aktuell ein Platzhalter (M12) — sie darf keine Anfragen mit 401 ablehnen.
-    it('lässt Anfragen an /api durch (Platzhalter aktiv)', async () => {
+    // Ohne AUTH_SERVICE_URL (Test-/Entwicklungsumgebung): Fallback-Nutzer aktiv, kein 401.
+    // Mit AUTH_SERVICE_URL (Produktion): Bearer-Token erforderlich, sonst 401.
+    it('lässt Anfragen ohne Token durch wenn AUTH_SERVICE_URL nicht gesetzt ist', async () => {
       const res = await request(app).get('/api/sessions');
       expect(res.status).not.toBe(401);
     });

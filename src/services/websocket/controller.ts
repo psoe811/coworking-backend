@@ -3,6 +3,7 @@ import { WebSocketServer } from 'ws';
 import { setupWSConnection, setPersistence } from 'y-websocket/bin/utils';
 import { redis } from '../../config/redis';
 import { db } from '../../config/db';
+import { validateToken } from '../../middleware/auth';
 import * as Y from 'yjs';
 
 const sessionConnections = new Map<string, Set<any>>();
@@ -76,7 +77,7 @@ export function setupWebSocketServer(server: Server): void {
       return;
     }
 
-    const sessionId = request.url?.replace('/sync/', '') ?? ''
+    const sessionId = request.url?.replace(/\/sync\/([^?]*).*/, '$1') ?? ''
     const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
     if (!uuidRegex.test(sessionId)) {
@@ -100,14 +101,34 @@ export function setupWebSocketServer(server: Server): void {
       return
     }
 
+    // ── M12 — Token-Validierung (aktiviert wenn AUTH_SERVICE_URL gesetzt) ──────
+    const serviceUrl = process.env.AUTH_SERVICE_URL;
+    if (serviceUrl) {
+      const urlParams = new URL(request.url ?? '/', 'http://localhost');
+      const token = urlParams.searchParams.get('token');
+      if (!token) {
+        socket.destroy();
+        return;
+      }
+      const user = await validateToken(token, serviceUrl);
+      if (!user) {
+        socket.destroy();
+        return;
+      }
+      // userId und userName für die Verbindung im Upgrade-Request speichern
+      (request as typeof request & { authUserId?: string; authUserName?: string }).authUserId = user.id;
+      (request as typeof request & { authUserName?: string }).authUserName = user.name;
+    }
+
     wss.handleUpgrade(request, socket, head, (ws) => {
       wss.emit('connection', ws, request);
     });
   });
 
   wss.on('connection', (ws, request) => {
-    const sessionId = request.url?.replace('/sync/', '') ?? 'unknown';
-    const userId = `user-${Math.random().toString(36).substr(2, 9)}`;
+    const sessionId = request.url?.replace(/\/sync\/([^?]*).*/, '$1') ?? 'unknown';
+    const authRequest = request as typeof request & { authUserId?: string };
+    const userId = authRequest.authUserId ?? `user-${Math.random().toString(36).substr(2, 9)}`;
 
     console.log(`[WS] connect | session: ${sessionId} | user: ${userId}`);
 

@@ -12,12 +12,13 @@ export const reviewRoutes = Router();
 // Neue Review-Anfrage erstellen
 reviewRoutes.post('/reviews', async (req: Request, res: Response, next: NextFunction) => {
     try {
-        const { sessionId, requesterId } = req.body;
+        const { sessionId } = req.body;
+        const requesterId = req.user!.id;
 
-        if (!sessionId || !requesterId) {
+        if (!sessionId) {
             return res.status(400).json({
                 error: {
-                    message: 'sessionId und requesterId sind erforderlich',
+                    message: 'sessionId ist erforderlich',
                     status: 400,
                 },
             });
@@ -52,16 +53,8 @@ reviewRoutes.post('/reviews', async (req: Request, res: Response, next: NextFunc
 reviewRoutes.post('/reviews/:id/feedback', async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { id } = req.params;
-        const { reviewerId, feedback } = req.body;
-
-        if (!reviewerId) {
-            return res.status(400).json({
-                error: {
-                    message: 'reviewerId ist erforderlich',
-                    status: 400,
-                },
-            });
-        }
+        const { feedback } = req.body;
+        const reviewerId = req.user!.id;
 
         if (!feedback || typeof feedback !== 'string' || feedback.trim().length === 0) {
             return res.status(400).json({

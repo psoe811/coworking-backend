@@ -42,10 +42,7 @@ describe('M9 — Peer Review Workflow', () => {
 
             const res = await request(app)
                 .post('/api/reviews')
-                .send({
-                    sessionId: 'session-abc',
-                    requesterId: 'user-1',
-                });
+                .send({ sessionId: 'session-abc' });
 
             expect(res.status).toBe(201);
             expect(res.body.id).toBe('review-123');
@@ -53,22 +50,10 @@ describe('M9 — Peer Review Workflow', () => {
             expect(res.body.status).toBe('offen');
         });
 
-        it('gibt 400 zurück wenn requesterId fehlt', async () => {
-            const res = await request(app)
-                .post('/api/reviews')
-                .send({
-                    sessionId: 'session-abc',
-                });
-
-            expect(res.status).toBe(400);
-        });
-
         it('gibt 400 zurück wenn sessionId fehlt', async () => {
             const res = await request(app)
                 .post('/api/reviews')
-                .send({
-                    requesterId: 'user-1',
-                });
+                .send({});
 
             expect(res.status).toBe(400);
         });
@@ -78,10 +63,7 @@ describe('M9 — Peer Review Workflow', () => {
 
             const res = await request(app)
                 .post('/api/reviews')
-                .send({
-                    sessionId: 'session-abc',
-                    requesterId: 'user-1',
-                });
+                .send({ sessionId: 'session-abc' });
 
             expect(res.status).toBe(404);
         });
@@ -93,10 +75,7 @@ describe('M9 — Peer Review Workflow', () => {
 
             await request(app)
                 .post('/api/reviews')
-                .send({
-                    sessionId: 'session-abc',
-                    requesterId: 'user-1',
-                });
+                .send({ sessionId: 'session-abc' });
 
             expect(broadcastToSession).toHaveBeenCalledWith('session-abc', {
                 type: 'review.created',
@@ -120,10 +99,7 @@ describe('M9 — Peer Review Workflow', () => {
 
             const res = await request(app)
                 .post('/api/reviews/review-123/feedback')
-                .send({
-                    reviewerId: 'user-2',
-                    feedback: 'Sieht gut aus',
-                });
+                .send({ feedback: 'Sieht gut aus' });
 
             expect(res.status).toBe(200);
             expect(res.body.feedback).toBe('Sieht gut aus');
@@ -134,35 +110,25 @@ describe('M9 — Peer Review Workflow', () => {
         it('gibt 400 zurück bei leerem Feedback', async () => {
             const res = await request(app)
                 .post('/api/reviews/review-123/feedback')
-                .send({
-                    reviewerId: 'user-2',
-                    feedback: '',
-                });
+                .send({ feedback: '' });
 
             expect(res.status).toBe(400);
         });
 
-        it('gibt 400 zurück wenn reviewerId fehlt', async () => {
+        it('gibt 400 zurück wenn feedback fehlt', async () => {
             const res = await request(app)
                 .post('/api/reviews/review-123/feedback')
-                .send({
-                    feedback: 'Test',
-                });
+                .send({});
 
             expect(res.status).toBe(400);
         });
 
         it('gibt 404 zurück wenn Review nicht existiert', async () => {
-            (db.query as jest.Mock).mockResolvedValueOnce({
-                rows: [],
-            });
+            (db.query as jest.Mock).mockResolvedValueOnce({ rows: [] });
 
             const res = await request(app)
                 .post('/api/reviews/nicht-da/feedback')
-                .send({
-                    reviewerId: 'user-2',
-                    feedback: 'Test',
-                });
+                .send({ feedback: 'Test' });
 
             expect(res.status).toBe(404);
         });
@@ -215,7 +181,7 @@ describe('M9 — Peer Review Workflow', () => {
 
             const res = await request(app)
                 .post('/api/reviews')
-                .send({ sessionId: 'session-abc', requesterId: 'user-1' });
+                .send({ sessionId: 'session-abc' });
 
             expect(res.body.status).toBe('offen');
         });
@@ -233,7 +199,7 @@ describe('M9 — Peer Review Workflow', () => {
 
             const res = await request(app)
                 .post('/api/reviews/review-123/feedback')
-                .send({ reviewerId: 'user-2', feedback: 'Alles korrekt' });
+                .send({ feedback: 'Alles korrekt' });
 
             expect(res.body.status).toBe('abgeschlossen');
             expect(res.body.reviewer_id).toBe('user-2');
@@ -248,7 +214,7 @@ describe('M9 — Peer Review Workflow', () => {
 
             const res = await request(app)
                 .post('/api/reviews/review-123/feedback')
-                .send({ reviewerId: 'user-2', feedback: '  Sieht gut aus  ' });
+                .send({ feedback: '  Sieht gut aus  ' });
 
             expect(res.status).toBe(200);
         });
@@ -256,7 +222,7 @@ describe('M9 — Peer Review Workflow', () => {
         it('Feedback das nur aus Leerzeichen besteht wird abgelehnt (400)', async () => {
             const res = await request(app)
                 .post('/api/reviews/review-123/feedback')
-                .send({ reviewerId: 'user-2', feedback: '     ' });
+                .send({ feedback: '     ' });
 
             expect(res.status).toBe(400);
         });
@@ -275,7 +241,7 @@ describe('M9 — Peer Review Workflow', () => {
 
             const res = await request(app)
                 .post('/api/reviews/review-123/feedback')
-                .send({ reviewerId: 'user-2', feedback: 'LGTM' });
+                .send({ feedback: 'LGTM' });
 
             expect(res.status).toBe(200);
             expect(res.body.status).toBe('abgeschlossen');
@@ -307,7 +273,7 @@ describe('M9 — Peer Review Workflow', () => {
 
             await request(app)
                 .post('/api/reviews/review-123/feedback')
-                .send({ reviewerId: 'user-2', feedback: 'LGTM' });
+                .send({ feedback: 'LGTM' });
 
             expect(broadcastToSession).toHaveBeenCalledWith('session-abc', {
                 type: 'review.feedback_added',
@@ -320,15 +286,15 @@ describe('M9 — Peer Review Workflow', () => {
 
             await request(app)
                 .post('/api/reviews/nicht-da/feedback')
-                .send({ reviewerId: 'user-2', feedback: 'Test' });
+                .send({ feedback: 'Test' });
 
             expect(broadcastToSession).not.toHaveBeenCalled();
         });
 
-        it('sendet keinen Broadcast wenn ein Pflichtfeld fehlt (400-Pfad)', async () => {
+        it('sendet keinen Broadcast wenn feedback fehlt (400-Pfad)', async () => {
             await request(app)
                 .post('/api/reviews/review-123/feedback')
-                .send({ feedback: 'Test' }); // reviewerId fehlt
+                .send({});
 
             expect(broadcastToSession).not.toHaveBeenCalled();
         });
@@ -350,7 +316,7 @@ describe('M9 — Peer Review Workflow', () => {
 
             const res = await request(app)
                 .post('/api/reviews')
-                .send({ sessionId: 'session-abc', requesterId: 'user-1', versionId: 'version-uuid-1' });
+                .send({ sessionId: 'session-abc', versionId: 'version-uuid-1' });
 
             expect(res.status).toBe(201);
             expect(res.body.version_id).toBe('version-uuid-1');
@@ -363,10 +329,9 @@ describe('M9 — Peer Review Workflow', () => {
 
             const res = await request(app)
                 .post('/api/reviews')
-                .send({ sessionId: 'session-abc', requesterId: 'user-1' });
+                .send({ sessionId: 'session-abc' });
 
             expect(res.status).toBe(201);
-            // version_id soll nicht im Response auftauchen wenn nicht angegeben
             expect(res.body.version_id).toBeUndefined();
         });
 
