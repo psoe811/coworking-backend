@@ -15,8 +15,10 @@ jest.mock('../config/db', () => ({
 
 jest.mock('../config/redis', () => ({
   redis: {
-    sadd: jest.fn().mockResolvedValue(1),
-    srem: jest.fn().mockResolvedValue(1),
+    sadd:      jest.fn().mockResolvedValue(1),
+    srem:      jest.fn().mockResolvedValue(1),
+    getBuffer: jest.fn().mockResolvedValue(null), // kein Cache-Treffer per Default
+    set:       jest.fn().mockResolvedValue('OK'),
   },
   connectRedis: jest.fn().mockResolvedValue(undefined),
   subscriber: { on: jest.fn() },
@@ -25,6 +27,7 @@ jest.mock('../config/redis', () => ({
 // Controller laden → löst den module-level setPersistence({...})-Aufruf aus
 import { setPersistence } from 'y-websocket/bin/utils';
 import { db } from '../config/db';
+import { redis } from '../config/redis';
 import '../services/websocket/controller';
 
 describe('M6 — Sync-Persistenz (setPersistence Callbacks)', () => {
@@ -45,25 +48,45 @@ describe('M6 — Sync-Persistenz (setPersistence Callbacks)', () => {
 
   beforeEach(() => jest.clearAllMocks());
 
-  // ── bindState: Dokument laden ────────────────────────────────────────────────
+  // ── bindState: Snapshot-Quellen ─────────────────────────────────────────────
 
-  describe('bindState — Snapshot aus DB laden', () => {
-    it('wendet einen gespeicherten Snapshot auf das Yjs-Dokument an', async () => {
-      // Echten Yjs-Snapshot erstellen
+  describe('bindState — Snapshot-Reihenfolge: Redis → PostgreSQL', () => {
+    it('lädt aus Redis wenn ein Cache-Treffer vorhanden ist (kein DB-Aufruf)', async () => {
       const sourceDoc = new Y.Doc();
-      sourceDoc.getText('content').insert(0, 'Gespeicherter Inhalt');
+      sourceDoc.getText('content').insert(0, 'Aus Redis');
       const snapshot = Buffer.from(Y.encodeStateAsUpdate(sourceDoc));
 
+      (redis.getBuffer as jest.Mock).mockResolvedValueOnce(snapshot);
+
+      const ydoc = new Y.Doc();
+      await bindState('session-redis', ydoc);
+
+      expect(ydoc.getText('content').toString()).toBe('Aus Redis');
+      expect(db.query).not.toHaveBeenCalled();
+    });
+
+    it('lädt aus PostgreSQL wenn Redis leer ist und cached den Snapshot danach in Redis', async () => {
+      const sourceDoc = new Y.Doc();
+      sourceDoc.getText('content').insert(0, 'Aus PostgreSQL');
+      const snapshot = Buffer.from(Y.encodeStateAsUpdate(sourceDoc));
+
+      (redis.getBuffer as jest.Mock).mockResolvedValueOnce(null);
       (db.query as jest.Mock).mockResolvedValueOnce({ rows: [{ content_snapshot: snapshot }] });
 
       const ydoc = new Y.Doc();
-      await bindState('session-123', ydoc);
+      await bindState('session-pg', ydoc);
 
-      // Dokument muss den gespeicherten Inhalt enthalten
-      expect(ydoc.getText('content').toString()).toBe('Gespeicherter Inhalt');
+      expect(ydoc.getText('content').toString()).toBe('Aus PostgreSQL');
+      expect(redis.set).toHaveBeenCalledWith(
+        'session:session-pg:snapshot',
+        snapshot,
+        'EX',
+        expect.any(Number)
+      );
     });
 
-    it('lässt das Dokument leer wenn kein Snapshot in der DB vorhanden ist', async () => {
+    it('lässt das Dokument leer wenn weder Redis noch PostgreSQL einen Snapshot haben', async () => {
+      (redis.getBuffer as jest.Mock).mockResolvedValueOnce(null);
       (db.query as jest.Mock).mockResolvedValueOnce({ rows: [] });
 
       const ydoc = new Y.Doc();
@@ -72,7 +95,8 @@ describe('M6 — Sync-Persistenz (setPersistence Callbacks)', () => {
       expect(ydoc.getText('content').toString()).toBe('');
     });
 
-    it('fragt die DB mit der korrekten Session-ID ab', async () => {
+    it('fragt PostgreSQL mit der korrekten Session-ID ab', async () => {
+      (redis.getBuffer as jest.Mock).mockResolvedValueOnce(null);
       (db.query as jest.Mock).mockResolvedValueOnce({ rows: [] });
 
       await bindState('meine-session-id', new Y.Doc());
@@ -83,75 +107,95 @@ describe('M6 — Sync-Persistenz (setPersistence Callbacks)', () => {
       );
     });
 
-    it('schreibt einen neuen Snapshot in die DB wenn das Dokument geändert wird', async () => {
-      (db.query as jest.Mock).mockResolvedValue({ rows: [] });
-
-      const ydoc = new Y.Doc();
-      await bindState('session-update', ydoc);
-      (db.query as jest.Mock).mockClear();
-
-      // Yjs-Änderung auslösen → update-Event → DB-Schreibung
-      ydoc.getText('content').insert(0, 'Neue Zeile');
-
-      // Kurz warten da der update-Handler async ist
-      await new Promise(resolve => setTimeout(resolve, 20));
-
-      expect(db.query).toHaveBeenCalledWith(
-        expect.stringContaining('UPDATE documents'),
-        expect.arrayContaining(['session-update'])
-      );
-    });
-
-    it('sendet pro Dokument-Änderung genau eine DB-Schreibung ab', async () => {
-      (db.query as jest.Mock).mockResolvedValue({ rows: [] });
-
-      const ydoc = new Y.Doc();
-      await bindState('session-einmal', ydoc);
-      (db.query as jest.Mock).mockClear();
-
-      ydoc.getText('content').insert(0, 'Änderung');
-      await new Promise(resolve => setTimeout(resolve, 20));
-
-      // Jede Yjs-Transaktion darf genau einen UPDATE auslösen
-      const updateCalls = (db.query as jest.Mock).mock.calls
-        .filter(([sql]: [string]) => sql.includes('UPDATE documents'));
-      expect(updateCalls).toHaveLength(1);
-    });
-
     it('wirft keinen Fehler wenn die DB beim Laden nicht erreichbar ist', async () => {
+      (redis.getBuffer as jest.Mock).mockResolvedValueOnce(null);
       (db.query as jest.Mock).mockRejectedValueOnce(new Error('DB nicht erreichbar'));
 
       await expect(bindState('session-fehler', new Y.Doc())).resolves.not.toThrow();
     });
+  });
 
-    it('wirft keinen Fehler wenn die DB beim Live-Snapshot-Update nicht erreichbar ist', async () => {
+  // ── bindState: Debounce-Verhalten ───────────────────────────────────────────
+
+  describe('bindState — Debounce: Schreibung nach 500ms Pause', () => {
+    it('schreibt einen Snapshot in Redis und DB nach 500ms ohne weitere Änderung', async () => {
+      jest.useFakeTimers();
+      (db.query as jest.Mock).mockResolvedValue({ rows: [] });
+
+      const ydoc = new Y.Doc();
+      await bindState('session-debounce', ydoc);
+      jest.clearAllMocks();
+
+      ydoc.getText('content').insert(0, 'Neue Zeile');
+
+      // Debounce-Timer ablaufen lassen und alle Promises auflösen
+      await jest.advanceTimersByTimeAsync(500);
+
+      expect(db.query).toHaveBeenCalledWith(
+        expect.stringContaining('UPDATE documents'),
+        expect.arrayContaining(['session-debounce'])
+      );
+      expect(redis.set).toHaveBeenCalledWith(
+        'session:session-debounce:snapshot',
+        expect.any(Buffer),
+        'EX',
+        expect.any(Number)
+      );
+
+      jest.useRealTimers();
+    });
+
+    it('schreibt nur einmal wenn mehrere Änderungen schnell hintereinander kommen', async () => {
+      jest.useFakeTimers();
+      (db.query as jest.Mock).mockResolvedValue({ rows: [] });
+
+      const ydoc = new Y.Doc();
+      await bindState('session-burst', ydoc);
+      jest.clearAllMocks();
+
+      // 3 schnelle Änderungen innerhalb von 100ms
+      ydoc.getText('content').insert(0, 'A');
+      await jest.advanceTimersByTimeAsync(100);
+      ydoc.getText('content').insert(1, 'B');
+      await jest.advanceTimersByTimeAsync(100);
+      ydoc.getText('content').insert(2, 'C');
+
+      // Jetzt 500ms warten bis der letzte Timer abläuft
+      await jest.advanceTimersByTimeAsync(500);
+
+      const updateCalls = (db.query as jest.Mock).mock.calls
+        .filter(([sql]: [string]) => sql.includes('UPDATE documents'));
+      expect(updateCalls).toHaveLength(1);
+
+      jest.useRealTimers();
+    });
+
+    it('wirft keinen Fehler wenn die DB beim Debounce-Snapshot nicht erreichbar ist', async () => {
+      jest.useFakeTimers();
+      (redis.getBuffer as jest.Mock).mockResolvedValueOnce(null);
       (db.query as jest.Mock)
-        .mockResolvedValueOnce({ rows: [] })      // initiales SELECT
-        .mockRejectedValueOnce(new Error('Verbindung verloren')); // UPDATE schlägt fehl
+        .mockResolvedValueOnce({ rows: [] })
+        .mockRejectedValue(new Error('Verbindung verloren'));
 
       const ydoc = new Y.Doc();
       await bindState('session-update-fehler', ydoc);
 
-      await expect(
-        new Promise<void>((resolve) => {
-          ydoc.on('update', () => setTimeout(resolve, 20));
-          ydoc.getText('content').insert(0, 'Trigger');
-        })
-      ).resolves.not.toThrow();
+      ydoc.getText('content').insert(0, 'Trigger');
+
+      await expect(jest.advanceTimersByTimeAsync(500)).resolves.not.toThrow();
+
+      jest.useRealTimers();
     });
   });
 
   // ── Periodischer Snapshot-Timer ─────────────────────────────────────────────
   // Abnahmekriterium M6: "Snapshot wird spätestens alle 30 Sekunden geschrieben"
-  // Die aktuelle Implementierung speichert per ydoc.on('update') bei jeder Änderung sofort —
-  // das übertrifft die 30-Sekunden-Anforderung. Ein expliziter setInterval ist daher nicht
-  // implementiert. Der folgende Test dient als Platzhalter falls ein periodischer Backup-Timer
-  // später ergänzt wird (z.B. für Sessions ohne Aktivität, die trotzdem snapshotten sollen).
+  // Die Debounce-Implementierung speichert 500ms nach jeder Änderung — übertrifft die Anforderung.
   it.todo('schreibt automatisch einen Snapshot spätestens alle 30 Sekunden (periodischer Timer via setInterval)');
 
   // ── writeState: Finaler Snapshot ────────────────────────────────────────────
 
-  describe('writeState — Finalen Snapshot speichern', () => {
+  describe('writeState — Finalen Snapshot in Redis und DB speichern', () => {
     it('schreibt den letzten Dokumentstand in die DB und erhöht die Version', async () => {
       (db.query as jest.Mock).mockResolvedValueOnce({ rows: [] });
 
@@ -160,9 +204,22 @@ describe('M6 — Sync-Persistenz (setPersistence Callbacks)', () => {
 
       await writeState('session-close', ydoc);
 
-      expect(db.query).toHaveBeenCalledWith(
-        expect.stringContaining('version = version + 1'),
-        expect.arrayContaining(['session-close'])
+      // Buffer-Argumente nicht direkt mit toHaveBeenCalledWith prüfen — stattdessen gezielt
+      const [[sqlArg, paramsArg]] = (db.query as jest.Mock).mock.calls;
+      expect(sqlArg).toMatch(/version\s+=\s+version\s+\+\s+1/);
+      expect(paramsArg).toContain('session-close');
+    });
+
+    it('schreibt den Snapshot zusätzlich in Redis', async () => {
+      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [] });
+
+      await writeState('session-close-redis', new Y.Doc());
+
+      expect(redis.set).toHaveBeenCalledWith(
+        'session:session-close-redis:snapshot',
+        expect.any(Buffer),
+        'EX',
+        expect.any(Number)
       );
     });
 

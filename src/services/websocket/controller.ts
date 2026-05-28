@@ -7,65 +7,94 @@ import { validateToken } from '../../middleware/auth';
 import * as Y from 'yjs';
 
 const sessionConnections = new Map<string, Set<any>>();
+const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+const DEBOUNCE_MS = 500;
+const REDIS_SNAPSHOT_TTL = 60 * 60 * 24; // 24 Stunden
 
 // ── M6 — Persistenz einrichten ──────────────────────────
 setPersistence({
   provider: null,
 
-  // Dokument laden + sofort bei Änderung speichern:
+  // Dokument laden: erst Redis (< 1ms), dann PostgreSQL als Fallback
   bindState: async (sessionId: string, ydoc: Y.Doc) => {
     try {
-      // Snapshot laden:
-      const result = await db.query(
-        `SELECT content_snapshot FROM documents WHERE session_id = $1`,
-        [sessionId]
-      )
-      if (result.rows[0]?.content_snapshot) {
-        Y.applyUpdate(ydoc, result.rows[0].content_snapshot)
-        console.log(`[M6] Snapshot geladen: ${sessionId} ✅`)
+      const cached = await redis.getBuffer(`session:${sessionId}:snapshot`);
+      if (cached) {
+        Y.applyUpdate(ydoc, cached);
+        console.log(`[M6] Snapshot aus Redis geladen: ${sessionId} ✅`);
       } else {
-        console.log(`[M6] Kein Snapshot: ${sessionId} → neues Dokument`)
+        // Fallback: PostgreSQL (z.B. nach Server-Neustart wenn Redis leer ist)
+        const result = await db.query(
+          `SELECT content_snapshot FROM documents WHERE session_id = $1`,
+          [sessionId]
+        );
+        if (result.rows[0]?.content_snapshot) {
+          const snapshot: Buffer = result.rows[0].content_snapshot;
+          Y.applyUpdate(ydoc, snapshot);
+          // Für den nächsten Reconnect in Redis cachen
+          await redis.set(`session:${sessionId}:snapshot`, snapshot, 'EX', REDIS_SNAPSHOT_TTL);
+          console.log(`[M6] Snapshot aus PostgreSQL geladen + in Redis gecacht: ${sessionId} ✅`);
+        } else {
+          console.log(`[M6] Kein Snapshot: ${sessionId} → neues Dokument`);
+        }
       }
     } catch (err) {
-      console.error(`[M6] Laden Fehler:`, err)
+      console.error(`[M6] Laden Fehler:`, err);
     }
 
-    // Sofort bei jeder Änderung speichern:
-    ydoc.on('update', async () => {
-      try {
-        const snapshot = Buffer.from(Y.encodeStateAsUpdate(ydoc))
-        await db.query(
-          `UPDATE documents
-           SET content_snapshot = $1,
-               updated_at = NOW()
-           WHERE session_id = $2`,
-          [snapshot, sessionId]
-        )
-        console.log(`[M6] Live-Snapshot: ${sessionId} ✅`)
-      } catch (err) {
-        console.error(`[M6] Live-Snapshot Fehler:`, err)
-      }
-    })
+    // Debounce: erst 500ms nach der letzten Änderung speichern.
+    // Solange jemand tippt, wird der Timer zurückgesetzt → 1 Write statt 1 pro Tastendruck.
+    ydoc.on('update', () => {
+      const existing = saveTimers.get(sessionId);
+      if (existing) clearTimeout(existing);
+
+      const timer = setTimeout(async () => {
+        try {
+          const snapshot = Buffer.from(Y.encodeStateAsUpdate(ydoc));
+          await Promise.all([
+            redis.set(`session:${sessionId}:snapshot`, snapshot, 'EX', REDIS_SNAPSHOT_TTL),
+            db.query(
+              `UPDATE documents
+               SET content_snapshot = $1,
+                   updated_at       = NOW()
+               WHERE session_id = $2`,
+              [snapshot, sessionId]
+            ),
+          ]);
+          console.log(`[M6] Debounce-Snapshot gespeichert: ${sessionId} ✅`);
+        } catch (err) {
+          console.error(`[M6] Debounce-Snapshot Fehler:`, err);
+        } finally {
+          saveTimers.delete(sessionId);
+        }
+      }, DEBOUNCE_MS);
+
+      saveTimers.set(sessionId, timer);
+    });
   },
 
-  // Letzter Snapshot beim Session-Ende:
+  // Letzter Snapshot wenn die letzte Verbindung einer Session getrennt wird
   writeState: async (sessionId: string, ydoc: Y.Doc) => {
     try {
-      const snapshot = Buffer.from(Y.encodeStateAsUpdate(ydoc))
-      await db.query(
-        `UPDATE documents
-         SET content_snapshot = $1,
-             version = version + 1,
-             updated_at = NOW()
-         WHERE session_id = $2`,
-        [snapshot, sessionId]
-      )
-      console.log(`[M6] Snapshot gespeichert: ${sessionId} ✅`)
+      const snapshot = Buffer.from(Y.encodeStateAsUpdate(ydoc));
+      await Promise.all([
+        redis.set(`session:${sessionId}:snapshot`, snapshot, 'EX', REDIS_SNAPSHOT_TTL),
+        db.query(
+          `UPDATE documents
+           SET content_snapshot = $1,
+               version          = version + 1,
+               updated_at       = NOW()
+           WHERE session_id = $2`,
+          [snapshot, sessionId]
+        ),
+      ]);
+      console.log(`[M6] Finaler Snapshot gespeichert: ${sessionId} ✅`);
     } catch (err) {
-      console.error(`[M6] Speichern Fehler:`, err)
+      console.error(`[M6] Speichern Fehler:`, err);
     }
-  }
-})
+  },
+});
 
 export function setupWebSocketServer(server: Server): void {
   const wss = new WebSocketServer({ noServer: true });
@@ -77,28 +106,28 @@ export function setupWebSocketServer(server: Server): void {
       return;
     }
 
-    const sessionId = request.url?.replace(/\/sync\/([^?]*).*/, '$1') ?? ''
-    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+    const sessionId = request.url?.replace(/\/sync\/([^?]*).*/, '$1') ?? '';
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
     if (!uuidRegex.test(sessionId)) {
-      console.log(`[WS] Ungültige Session-ID: ${sessionId} → abgelehnt!`)
-      socket.destroy()
-      return
+      console.log(`[WS] Ungültige Session-ID: ${sessionId} → abgelehnt!`);
+      socket.destroy();
+      return;
     }
 
     try {
       const result = await db.query(
         'SELECT id FROM sessions WHERE id = $1',
         [sessionId]
-      )
+      );
       if (result.rows.length === 0) {
-        console.log(`[WS] Session nicht gefunden: ${sessionId} → abgelehnt!`)
-        socket.destroy()
-        return
+        console.log(`[WS] Session nicht gefunden: ${sessionId} → abgelehnt!`);
+        socket.destroy();
+        return;
       }
     } catch {
-      socket.destroy()
-      return
+      socket.destroy();
+      return;
     }
 
     // ── M12 — Token-Validierung (aktiviert wenn AUTH_SERVICE_URL gesetzt) ──────
@@ -115,7 +144,6 @@ export function setupWebSocketServer(server: Server): void {
         socket.destroy();
         return;
       }
-      // userId und userName für die Verbindung im Upgrade-Request speichern
       (request as typeof request & { authUserId?: string; authUserName?: string }).authUserId = user.id;
       (request as typeof request & { authUserName?: string }).authUserName = user.name;
     }
@@ -144,6 +172,13 @@ export function setupWebSocketServer(server: Server): void {
     setupWSConnection(ws, request, { docName: sessionId, gc: true });
 
     ws.on('close', () => {
+      // Laufenden Debounce-Timer canceln damit kein Write nach Disconnect passiert
+      const pendingTimer = saveTimers.get(sessionId);
+      if (pendingTimer) {
+        clearTimeout(pendingTimer);
+        saveTimers.delete(sessionId);
+      }
+
       sessionConnections.get(sessionId)?.delete(ws);
       if (sessionConnections.get(sessionId)?.size === 0) {
         sessionConnections.delete(sessionId);
