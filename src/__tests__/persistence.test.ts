@@ -9,9 +9,17 @@ jest.mock('y-websocket/bin/utils', () => ({
   setPersistence:    jest.fn(),
 }));
 
-jest.mock('../config/db', () => ({
-  db: { query: jest.fn() },
-}));
+jest.mock('../config/db', () => {
+  const mockQuery = jest.fn();
+  return {
+    db: {
+      query: mockQuery,
+      connect: jest.fn().mockImplementation(() =>
+        Promise.resolve({ query: mockQuery, release: jest.fn() })
+      ),
+    },
+  };
+});
 
 jest.mock('../config/redis', () => ({
   redis: {
@@ -117,8 +125,8 @@ describe('M6 — Sync-Persistenz (setPersistence Callbacks)', () => {
 
   // ── bindState: Debounce-Verhalten ───────────────────────────────────────────
 
-  describe('bindState — Debounce: Schreibung nach 500ms Pause', () => {
-    it('schreibt einen Snapshot in Redis und DB nach 500ms ohne weitere Änderung', async () => {
+  describe('bindState — Debounce: Schreibung nach 5 Sekunden Inaktivität', () => {
+    it('schreibt einen Snapshot in Redis und DB nach 5 Sekunden ohne weitere Änderung', async () => {
       jest.useFakeTimers();
       (db.query as jest.Mock).mockResolvedValue({ rows: [] });
 
@@ -129,7 +137,7 @@ describe('M6 — Sync-Persistenz (setPersistence Callbacks)', () => {
       ydoc.getText('content').insert(0, 'Neue Zeile');
 
       // Debounce-Timer ablaufen lassen und alle Promises auflösen
-      await jest.advanceTimersByTimeAsync(500);
+      await jest.advanceTimersByTimeAsync(5000);
 
       expect(db.query).toHaveBeenCalledWith(
         expect.stringContaining('UPDATE documents'),
@@ -153,15 +161,15 @@ describe('M6 — Sync-Persistenz (setPersistence Callbacks)', () => {
       await bindState('session-burst', ydoc);
       jest.clearAllMocks();
 
-      // 3 schnelle Änderungen innerhalb von 100ms
+      // 3 schnelle Änderungen innerhalb von 1 Sekunde
       ydoc.getText('content').insert(0, 'A');
-      await jest.advanceTimersByTimeAsync(100);
+      await jest.advanceTimersByTimeAsync(300);
       ydoc.getText('content').insert(1, 'B');
-      await jest.advanceTimersByTimeAsync(100);
+      await jest.advanceTimersByTimeAsync(300);
       ydoc.getText('content').insert(2, 'C');
 
-      // Jetzt 500ms warten bis der letzte Timer abläuft
-      await jest.advanceTimersByTimeAsync(500);
+      // Jetzt 5 Sekunden warten bis der letzte Timer abläuft
+      await jest.advanceTimersByTimeAsync(5000);
 
       const updateCalls = (db.query as jest.Mock).mock.calls
         .filter(([sql]: [string]) => sql.includes('UPDATE documents'));
@@ -182,16 +190,11 @@ describe('M6 — Sync-Persistenz (setPersistence Callbacks)', () => {
 
       ydoc.getText('content').insert(0, 'Trigger');
 
-      await expect(jest.advanceTimersByTimeAsync(500)).resolves.not.toThrow();
+      await expect(jest.advanceTimersByTimeAsync(5000)).resolves.not.toThrow();
 
       jest.useRealTimers();
     });
   });
-
-  // ── Periodischer Snapshot-Timer ─────────────────────────────────────────────
-  // Abnahmekriterium M6: "Snapshot wird spätestens alle 30 Sekunden geschrieben"
-  // Die Debounce-Implementierung speichert 500ms nach jeder Änderung — übertrifft die Anforderung.
-  it.todo('schreibt automatisch einen Snapshot spätestens alle 30 Sekunden (periodischer Timer via setInterval)');
 
   // ── writeState: Finaler Snapshot ────────────────────────────────────────────
 
@@ -207,7 +210,7 @@ describe('M6 — Sync-Persistenz (setPersistence Callbacks)', () => {
 
       // Buffer-Argumente nicht direkt mit toHaveBeenCalledWith prüfen — stattdessen gezielt
       const [[sqlArg, paramsArg]] = (db.query as jest.Mock).mock.calls;
-      expect(sqlArg).toMatch(/version\s+=\s+version\s+\+\s+1/);
+      expect(sqlArg).toMatch(/version\s+=\s+documents\.version\s+\+\s+1/);
       expect(paramsArg).toContain('session-close');
     });
 
@@ -238,5 +241,39 @@ describe('M6 — Sync-Persistenz (setPersistence Callbacks)', () => {
 
       await expect(writeState('session-fehler', new Y.Doc())).resolves.not.toThrow();
     });
+  });
+
+  // ── M13: Reconnect-Zyklus ────────────────────────────────────────────────────
+  // Abnahmekriterium M13: Nach Server-Neustart / Client-Reconnect muss der letzte
+  // Dokumentstand wiederhergestellt werden.
+  // Strategie: writeState speichert Snapshot in Redis → bindState liest ihn aus Redis →
+  // neues Y.Doc enthält denselben Inhalt wie das Original.
+
+  it('stellt Dokumentinhalt nach Reconnect vollständig wieder her (writeState → bindState)', async () => {
+    (db.query as jest.Mock).mockResolvedValue({ rows: [{ cnt: '0' }] });
+
+    // Originaldokument mit bekanntem Inhalt
+    const originalDoc = new Y.Doc();
+    originalDoc.getText('content').insert(0, 'Reconnect-Inhalt');
+
+    // writeState: schreibt Snapshot in Redis (gemockt) und DB
+    await writeState('session-reconnect', originalDoc);
+
+    // Den Buffer aus dem redis.set-Aufruf abfangen, den writeState geschrieben hat
+    const setCall = (redis.set as jest.Mock).mock.calls.find(
+      ([key]: [string]) => key === 'session:session-reconnect:snapshot'
+    );
+    expect(setCall).toBeDefined();
+    const savedSnapshot = setCall![1] as Buffer;
+
+    // Reconnect simulieren: redis.getBuffer gibt den gespeicherten Snapshot zurück
+    (redis.getBuffer as jest.Mock).mockResolvedValueOnce(savedSnapshot);
+
+    // bindState auf ein leeres neues Dokument — wie nach einem Reconnect
+    const freshDoc = new Y.Doc();
+    await bindState('session-reconnect', freshDoc);
+
+    // Der Inhalt muss identisch mit dem Original sein
+    expect(freshDoc.getText('content').toString()).toBe('Reconnect-Inhalt');
   });
 });

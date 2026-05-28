@@ -25,28 +25,46 @@ export async function createVersion(
     content: string,
     authorId: string
 ): Promise<Version> {
-    const result = await db.query(
-        `INSERT INTO history (session_id, version_number, content, author_id)
-         VALUES (
-             $1,
-             (SELECT COALESCE(MAX(version_number), 0) + 1 FROM history WHERE session_id = $1),
-             $2,
-             $3
-         )
-         RETURNING id, session_id, version_number, content, author_id, created_at`,
-        [sessionId, content, authorId]
-    );
+    const client = await db.connect();
+    try {
+        await client.query('BEGIN');
+        // Advisory lock per session: verhindert gleichzeitige Inserts mit derselben version_number
+        await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [sessionId]);
 
-    return rowToVersion(result.rows[0]);
+        const result = await client.query(
+            `INSERT INTO history (session_id, version_number, content, author_id)
+             VALUES (
+                 $1,
+                 (SELECT COALESCE(MAX(version_number), 0) + 1 FROM history WHERE session_id = $1),
+                 $2,
+                 $3
+             )
+             RETURNING id, session_id, version_number, content, author_id, created_at`,
+            [sessionId, content, authorId]
+        );
+
+        await client.query('COMMIT');
+        return rowToVersion(result.rows[0]);
+    } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+    } finally {
+        client.release();
+    }
 }
 
-export async function getHistory(sessionId: string): Promise<Version[]> {
+export async function getHistory(
+    sessionId: string,
+    limit = 50,
+    offset = 0
+): Promise<Version[]> {
     const result = await db.query(
         `SELECT id, session_id, version_number, content, author_id, created_at
          FROM history
          WHERE session_id = $1
-         ORDER BY version_number ASC`,
-        [sessionId]
+         ORDER BY version_number ASC
+         LIMIT $2 OFFSET $3`,
+        [sessionId, limit, offset]
     );
     return result.rows.map(rowToVersion);
 }

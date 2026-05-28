@@ -10,7 +10,7 @@ import { createVersion } from '../history/history.service';
 const sessionConnections = new Map<string, Set<any>>();
 const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-const DEBOUNCE_MS = 500;
+const DEBOUNCE_MS = 5000;
 const REDIS_SNAPSHOT_TTL = 60 * 60 * 24; // 24 Stunden
 
 // ── M6 — Persistenz einrichten ──────────────────────────
@@ -44,7 +44,7 @@ setPersistence({
       console.error(`[M6] Laden Fehler:`, err);
     }
 
-    // Debounce: erst 500ms nach der letzten Änderung speichern.
+    // Debounce: erst 5s (DEBOUNCE_MS) nach der letzten Änderung speichern.
     // Solange jemand tippt, wird der Timer zurückgesetzt → 1 Write statt 1 pro Tastendruck.
     ydoc.on('update', () => {
       const existing = saveTimers.get(sessionId);
@@ -82,11 +82,12 @@ setPersistence({
       await Promise.all([
         redis.set(`session:${sessionId}:snapshot`, snapshot, 'EX', REDIS_SNAPSHOT_TTL),
         db.query(
-          `UPDATE documents
-           SET content_snapshot = $1,
-               version          = version + 1,
-               updated_at       = NOW()
-           WHERE session_id = $2`,
+          `INSERT INTO documents (session_id, content_snapshot, version, updated_at)
+           VALUES ($2, $1, 1, NOW())
+           ON CONFLICT (session_id) DO UPDATE
+             SET content_snapshot = $1,
+                 version          = documents.version + 1,
+                 updated_at       = NOW()`,
           [snapshot, sessionId]
         ),
       ]);
@@ -117,7 +118,7 @@ export function setupWebSocketServer(server: Server): void {
       return;
     }
 
-    const sessionId = request.url?.replace(/\/sync\/([^?]*).*/, '$1') ?? '';
+    const sessionId = request.url.replace(/\/sync\/([^?]*).*/, '$1');
     const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
     if (!uuidRegex.test(sessionId)) {
@@ -144,7 +145,7 @@ export function setupWebSocketServer(server: Server): void {
     // ── M12 — Token-Validierung (aktiviert wenn AUTH_SERVICE_URL gesetzt) ──────
     const serviceUrl = process.env.AUTH_SERVICE_URL;
     if (serviceUrl) {
-      const urlParams = new URL(request.url ?? '/', 'http://localhost');
+      const urlParams = new URL(request.url, 'http://localhost');
       const token = urlParams.searchParams.get('token');
       if (!token) {
         socket.destroy();
@@ -159,15 +160,19 @@ export function setupWebSocketServer(server: Server): void {
       (request as typeof request & { authUserName?: string }).authUserName = user.name;
     }
 
+    // Session-ID einmal extrahiert — für den connection-Handler weitergeben
+    (request as typeof request & { sessionId?: string }).sessionId = sessionId;
+
     wss.handleUpgrade(request, socket, head, (ws) => {
       wss.emit('connection', ws, request);
     });
   });
 
   wss.on('connection', (ws, request) => {
-    const sessionId = request.url?.replace(/\/sync\/([^?]*).*/, '$1') ?? 'unknown';
+    const augmented = request as typeof request & { authUserId?: string; sessionId?: string };
+    const sessionId = augmented.sessionId ?? 'unknown';
     const authRequest = request as typeof request & { authUserId?: string };
-    const userId = authRequest.authUserId ?? `user-${Math.random().toString(36).substr(2, 9)}`;
+    const userId = authRequest.authUserId ?? 'dev-user';
 
     console.log(`[WS] connect | session: ${sessionId} | user: ${userId}`);
 
@@ -206,5 +211,7 @@ export function broadcastToSession(sessionId: string, data: unknown): void {
   const connections = sessionConnections.get(sessionId);
   if (!connections) return;
   const message = JSON.stringify(data);
-  connections.forEach((ws) => ws.send(message));
+  connections.forEach((ws) => {
+    if (ws.readyState === ws.OPEN) ws.send(message);
+  });
 }

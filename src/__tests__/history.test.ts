@@ -11,9 +11,17 @@ jest.mock('../services/history/history.service', () => ({
   getDiff:       jest.fn(),
 }));
 
-jest.mock('../config/db', () => ({
-  db: { query: jest.fn() },
-}));
+jest.mock('../config/db', () => {
+  const mockQuery = jest.fn();
+  return {
+    db: {
+      query: mockQuery,
+      connect: jest.fn().mockImplementation(() =>
+        Promise.resolve({ query: mockQuery, release: jest.fn() })
+      ),
+    },
+  };
+});
 
 jest.mock('../config/redis', () => ({
   redis: { sadd: jest.fn().mockResolvedValue(1), srem: jest.fn().mockResolvedValue(1) },
@@ -101,6 +109,29 @@ describe('M7 — Versionsverlauf (Routen)', () => {
 
       expect(res.status).toBe(200);
       expect(res.body).toEqual([]);
+    });
+
+    it('übergibt limit und offset korrekt an den Service', async () => {
+      (getHistory as jest.Mock).mockResolvedValueOnce([FAKE_VERSION]);
+
+      await request(app).get('/api/sessions/session-123/history?limit=10&offset=20');
+
+      expect(getHistory).toHaveBeenCalledWith('session-123', 10, 20);
+    });
+
+    it('gibt 400 zurück wenn limit kleiner als 1 ist', async () => {
+      const res = await request(app).get('/api/sessions/session-123/history?limit=0');
+      expect(res.status).toBe(400);
+    });
+
+    it('gibt 400 zurück wenn limit keine Zahl ist', async () => {
+      const res = await request(app).get('/api/sessions/session-123/history?limit=abc');
+      expect(res.status).toBe(400);
+    });
+
+    it('gibt 400 zurück wenn offset negativ ist', async () => {
+      const res = await request(app).get('/api/sessions/session-123/history?offset=-1');
+      expect(res.status).toBe(400);
     });
   });
 
@@ -204,6 +235,9 @@ describe('M7 — History Service (Logik)', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     dbQuery = db.query as unknown as jest.Mock;
+    // clearAllMocks löscht nicht die once-Queue — explizit zurücksetzen,
+    // damit Leftover-Mocks aus vorigen Tests nicht in den nächsten überlaufen.
+    dbQuery.mockReset();
   });
 
   it('vergibt innerhalb einer Session aufsteigende Versionsnummern (1, 2, 3 ...)', async () => {
@@ -212,11 +246,20 @@ describe('M7 — History Service (Logik)', () => {
       content, author_id: 'user', created_at: new Date(),
     });
 
-    // createVersion v1/v2/v3: je 1 INSERT mit eingebetteter MAX-Subquery
+    // createVersion: je 4 Calls pro Aufruf (BEGIN + pg_advisory_xact_lock + INSERT + COMMIT)
     dbQuery
-      .mockResolvedValueOnce({ rows: [makeRow(1, 'v1')] })
-      .mockResolvedValueOnce({ rows: [makeRow(2, 'v2')] })
-      .mockResolvedValueOnce({ rows: [makeRow(3, 'v3')] })
+      .mockResolvedValueOnce({ rows: [] })                             // BEGIN (v1)
+      .mockResolvedValueOnce({ rows: [] })                             // pg_advisory_xact_lock (v1)
+      .mockResolvedValueOnce({ rows: [makeRow(1, 'v1')] })             // INSERT (v1)
+      .mockResolvedValueOnce({ rows: [] })                             // COMMIT (v1)
+      .mockResolvedValueOnce({ rows: [] })                             // BEGIN (v2)
+      .mockResolvedValueOnce({ rows: [] })                             // pg_advisory_xact_lock (v2)
+      .mockResolvedValueOnce({ rows: [makeRow(2, 'v2')] })             // INSERT (v2)
+      .mockResolvedValueOnce({ rows: [] })                             // COMMIT (v2)
+      .mockResolvedValueOnce({ rows: [] })                             // BEGIN (v3)
+      .mockResolvedValueOnce({ rows: [] })                             // pg_advisory_xact_lock (v3)
+      .mockResolvedValueOnce({ rows: [makeRow(3, 'v3')] })             // INSERT (v3)
+      .mockResolvedValueOnce({ rows: [] })                             // COMMIT (v3)
       // getHistory
       .mockResolvedValueOnce({ rows: [makeRow(1, 'v1'), makeRow(2, 'v2'), makeRow(3, 'v3')] });
 
@@ -234,7 +277,10 @@ describe('M7 — History Service (Logik)', () => {
   it('gespeicherte Version enthält authorId und createdAt als Date-Objekt', async () => {
     const createdAt = new Date();
     dbQuery
-      .mockResolvedValueOnce({ rows: [{ id: 'id-1', session_id: 'session-meta', version_number: 1, content: 'inhalt', author_id: 'author-xyz', created_at: createdAt }] });
+      .mockResolvedValueOnce({ rows: [] })  // BEGIN
+      .mockResolvedValueOnce({ rows: [] })  // pg_advisory_xact_lock
+      .mockResolvedValueOnce({ rows: [{ id: 'id-1', session_id: 'session-meta', version_number: 1, content: 'inhalt', author_id: 'author-xyz', created_at: createdAt }] }) // INSERT
+      .mockResolvedValueOnce({ rows: [] }); // COMMIT
 
     const { createVersion: svcCreate } = jest.requireActual('../services/history/history.service');
     const v = await svcCreate('session-meta', 'inhalt', 'author-xyz');

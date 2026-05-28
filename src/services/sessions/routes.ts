@@ -7,46 +7,46 @@ export const sessionRoutes = Router();
 
 // POST /sessions ??? neue Session erstellen
 sessionRoutes.post('/', async (req: Request, res: Response) => {
+    const { name, created_by } = req.body;
+
+    if (!name || !created_by) {
+        res.status(400).json({ error: 'name und created_by sind Pflichtfelder' });
+        return;
+    }
+
+    let client;
     try {
-        const { name, created_by } = req.body;
+        client = await db.connect();
+        await client.query('BEGIN');
 
-        // Validierung:
-        if (!name || !created_by) {
-            res.status(400).json({
-                error: 'name und created_by sind Pflichtfelder'
-            });
-            return;
-        }
-
-        // Session in PostgreSQL anlegen:
-        const sessionResult = await db.query(
-            `INSERT INTO sessions (name, created_by) 
-       VALUES ($1, $2) 
-       RETURNING id, name, created_by, created_at`,
+        const sessionResult = await client.query(
+            `INSERT INTO sessions (name, created_by)
+             VALUES ($1, $2)
+             RETURNING id, name, created_by, created_at`,
             [name, created_by]
         );
-
         const session = sessionResult.rows[0];
 
-        // Leeres Dokument f??r diese Session anlegen:
-        await db.query(
-            `INSERT INTO documents (session_id, version) 
-       VALUES ($1, $2)`,
-            [session.id, 0]
+        await client.query(
+            `INSERT INTO documents (session_id, version) VALUES ($1, 0)`,
+            [session.id]
         );
 
-        console.log(`[Sessions] Neue Session erstellt: ${session.id}`);
+        await client.query('COMMIT');
 
+        console.log(`[Sessions] Neue Session erstellt: ${session.id}`);
         res.status(201).json({
             id: session.id,
             name: session.name,
             created_by: session.created_by,
-            created_at: session.created_at
+            created_at: session.created_at,
         });
-
     } catch (error) {
+        if (client) await client.query('ROLLBACK').catch(() => {});
         console.error('[Sessions] Fehler beim Erstellen:', error);
         res.status(500).json({ error: 'Interner Serverfehler' });
+    } finally {
+        if (client) client.release();
     }
 });
 

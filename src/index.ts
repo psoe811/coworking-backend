@@ -4,7 +4,7 @@
 import { createServer } from 'http';
 import { app } from './app';
 import { connectDB } from './config/db';
-import { connectRedis } from './config/redis';
+import { connectRedis, redis } from './config/redis';
 import { setupWebSocketServer } from './services/websocket/controller';
 
 // Express allein kann keine WebSockets — deshalb wird die App in einen HTTP-Server eingebettet.
@@ -23,6 +23,14 @@ setupWebSocketServer(httpServer);
 async function start() {
   await connectDB();
   await connectRedis();
+
+  // Geister-User aus vorigen Serverläufen bereinigen (Crash, Kill, Neustart).
+  // Ohne diesen Schritt zeigt GET /sessions/:id nach jedem Neustart veraltete User-Listen.
+  const staleKeys = await redis.keys('session:*:users');
+  if (staleKeys.length > 0) {
+    await redis.del(...staleKeys);
+    console.log(`[Start] ${staleKeys.length} veraltete User-Set(s) bereinigt ✅`);
+  }
 
   httpServer.listen(PORT, () => {
     console.log(`Server läuft auf Port ${PORT}`);

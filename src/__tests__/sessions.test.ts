@@ -6,10 +6,17 @@ import { app } from '../app';
 import { db } from '../config/db';
 import { redis } from '../config/redis';
 
-// db.query wird durch eine Jest-Funktion ersetzt, die wir pro Test mit Fake-Daten befüllen.
-jest.mock('../config/db', () => ({
-  db: { query: jest.fn() },
-}));
+jest.mock('../config/db', () => {
+  const mockQuery = jest.fn();
+  return {
+    db: {
+      query: mockQuery,
+      connect: jest.fn().mockImplementation(() =>
+        Promise.resolve({ query: mockQuery, release: jest.fn() })
+      ),
+    },
+  };
+});
 
 // redis-Methoden werden ersetzt, damit keine echte Redis-Verbindung nötig ist.
 jest.mock('../config/redis', () => ({
@@ -41,13 +48,18 @@ const FAKE_SESSION = {
 describe('M5 — Session Manager (REST)', () => {
 
   describe('POST /api/sessions', () => {
+    beforeEach(() => {
+      (db.query as jest.Mock).mockReset();
+    });
+
     // Hauptpfad: Session mit allen Pflichtfeldern erstellen → DB schreibt, Server antwortet mit 201.
     it('erstellt eine Session und gibt 201 zurück', async () => {
-      // Erster Query-Aufruf: INSERT sessions → gibt die neue Session zurück.
-      // Zweiter Query-Aufruf: INSERT documents → leeres Dokument für die Session anlegen.
+      // Session-Erstellung läuft in einer Transaction: BEGIN + INSERT sessions + INSERT documents + COMMIT
       (db.query as jest.Mock)
-        .mockResolvedValueOnce({ rows: [FAKE_SESSION] })
-        .mockResolvedValueOnce({ rows: [] });
+        .mockResolvedValueOnce({ rows: [] })              // BEGIN
+        .mockResolvedValueOnce({ rows: [FAKE_SESSION] })  // INSERT sessions
+        .mockResolvedValueOnce({ rows: [] })              // INSERT documents
+        .mockResolvedValueOnce({ rows: [] });             // COMMIT
 
       const res = await request(app)
         .post('/api/sessions')
@@ -87,9 +99,9 @@ describe('M5 — Session Manager (REST)', () => {
       expect(res.status).toBe(400);
     });
 
-    // Robustheit: wenn die DB nicht erreichbar ist, muss der Server kontrolliert mit 500 antworten.
+    // Robustheit: wenn die DB-Verbindung nicht aufgebaut werden kann, mit 500 antworten.
     it('gibt 500 zurück bei Datenbankfehler', async () => {
-      (db.query as jest.Mock).mockRejectedValueOnce(new Error('DB nicht erreichbar'));
+      (db.connect as jest.Mock).mockRejectedValueOnce(new Error('DB nicht erreichbar'));
 
       const res = await request(app)
         .post('/api/sessions')

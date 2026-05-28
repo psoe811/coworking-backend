@@ -10,7 +10,14 @@ export const historyRoutes = Router();
 
 historyRoutes.get('/sessions/:id/history', async (req, res) => {
     const sessionId = req.params.id;
-    const history = await getHistory(sessionId);
+    const limit  = req.query.limit  !== undefined ? Number(req.query.limit)  : 50;
+    const offset = req.query.offset !== undefined ? Number(req.query.offset) : 0;
+
+    if (Number.isNaN(limit) || Number.isNaN(offset) || limit < 1 || offset < 0) {
+        return res.status(400).json({ message: 'limit muss ≥ 1 und offset muss ≥ 0 sein' });
+    }
+
+    const history = await getHistory(sessionId, limit, offset);
     res.json(history);
 });
 
