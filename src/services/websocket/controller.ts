@@ -5,6 +5,7 @@ import { redis } from '../../config/redis';
 import { db } from '../../config/db';
 import { validateToken } from '../../middleware/auth';
 import * as Y from 'yjs';
+import { createVersion } from '../history/history.service';
 
 const sessionConnections = new Map<string, Set<any>>();
 const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -92,6 +93,16 @@ setPersistence({
       console.log(`[M6] Finaler Snapshot gespeichert: ${sessionId} ✅`);
     } catch (err) {
       console.error(`[M6] Speichern Fehler:`, err);
+    }
+
+    // M7: Automatische Versionierung beim Disconnect des letzten Nutzers.
+    // 'system' als Autor, weil writeState server-seitig ausgelöst wird.
+    try {
+      const textContent = ydoc.getText('content').toString();
+      await createVersion(sessionId, textContent, 'system');
+      console.log(`[M7] Historien-Eintrag erstellt: ${sessionId} ✅`);
+    } catch (err) {
+      console.error(`[M7] Historien-Eintrag Fehler:`, err);
     }
   },
 });

@@ -1,7 +1,3 @@
-// History-Service: stellt den Versionsverlauf eines Dokuments bereit.
-// Jede gespeicherte Version ist ein Snapshot des Dokument-Zustands zu einem bestimmten Zeitpunkt.
-// Routen werden in app.ts unter /api eingebunden.
-
 import { Router } from 'express';
 import { createVersion, getDiff, getHistory, getVersion } from './history.service';
 
@@ -10,19 +6,18 @@ export const historyRoutes = Router();
 // GET  /sessions/:id/history              – alle gespeicherten Versionen einer Session auflisten
 // GET  /sessions/:id/history/diff         – Diff zwischen zwei Versionen berechnen
 // GET  /sessions/:id/history/:version     – einen bestimmten alten Stand laden
-// POST /sessions/:id/history              – temporär Version speichern / testen
+// POST /sessions/:id/history              – neue Version manuell anlegen
 
-historyRoutes.get('/sessions/:id/history', (req, res) => {
+historyRoutes.get('/sessions/:id/history', async (req, res) => {
     const sessionId = req.params.id;
-    const history = getHistory(sessionId);
-
+    const history = await getHistory(sessionId);
     res.json(history);
 });
 
-historyRoutes.get('/sessions/:id/history/diff', (req, res) => {
+historyRoutes.get('/sessions/:id/history/diff', async (req, res) => {
     const sessionId = req.params.id;
     const from = Number(req.query.from);
-    const to = Number(req.query.to);
+    const to   = Number(req.query.to);
 
     if (Number.isNaN(from) || Number.isNaN(to)) {
         return res.status(400).json({
@@ -30,7 +25,7 @@ historyRoutes.get('/sessions/:id/history/diff', (req, res) => {
         });
     }
 
-    const diff = getDiff(sessionId, from, to);
+    const diff = await getDiff(sessionId, from, to);
 
     if (!diff) {
         return res.status(404).json({
@@ -41,8 +36,8 @@ historyRoutes.get('/sessions/:id/history/diff', (req, res) => {
     res.json(diff);
 });
 
-historyRoutes.get('/sessions/:id/history/:version', (req, res) => {
-    const sessionId = req.params.id;
+historyRoutes.get('/sessions/:id/history/:version', async (req, res) => {
+    const sessionId     = req.params.id;
     const versionNumber = Number(req.params.version);
 
     if (Number.isNaN(versionNumber)) {
@@ -51,24 +46,22 @@ historyRoutes.get('/sessions/:id/history/:version', (req, res) => {
         });
     }
 
-    const version = getVersion(sessionId, versionNumber);
+    const version = await getVersion(sessionId, versionNumber);
 
     if (!version) {
-        return res.status(404).json({
-            message: 'Version nicht gefunden',
-        });
+        return res.status(404).json({ message: 'Version nicht gefunden' });
     }
 
     res.json(version);
 });
 
-historyRoutes.post('/sessions/:id/history', (req, res) => {
+historyRoutes.post('/sessions/:id/history', async (req, res) => {
     const sessionId = req.params.id;
 
-    const version = createVersion(
+    const version = await createVersion(
         sessionId,
         req.body.content ?? '',
-        req.body.authorId ?? 'mock-user'
+        req.user!.id
     );
 
     res.status(201).json(version);

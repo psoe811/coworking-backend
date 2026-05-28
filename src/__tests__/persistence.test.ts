@@ -197,7 +197,8 @@ describe('M6 — Sync-Persistenz (setPersistence Callbacks)', () => {
 
   describe('writeState — Finalen Snapshot in Redis und DB speichern', () => {
     it('schreibt den letzten Dokumentstand in die DB und erhöht die Version', async () => {
-      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [] });
+      // writeState macht 3 DB-Calls: UPDATE documents, COUNT history, INSERT history
+      (db.query as jest.Mock).mockResolvedValue({ rows: [{ cnt: '0' }] });
 
       const ydoc = new Y.Doc();
       ydoc.getText('content').insert(0, 'Finaler Stand');
@@ -211,7 +212,7 @@ describe('M6 — Sync-Persistenz (setPersistence Callbacks)', () => {
     });
 
     it('schreibt den Snapshot zusätzlich in Redis', async () => {
-      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [] });
+      (db.query as jest.Mock).mockResolvedValue({ rows: [{ cnt: '0' }] });
 
       await writeState('session-close-redis', new Y.Doc());
 
@@ -224,7 +225,7 @@ describe('M6 — Sync-Persistenz (setPersistence Callbacks)', () => {
     });
 
     it('übergibt die Session-ID als zweiten Parameter an den DB-Query', async () => {
-      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [] });
+      (db.query as jest.Mock).mockResolvedValue({ rows: [{ cnt: '0' }] });
 
       await writeState('session-id-test', new Y.Doc());
 
