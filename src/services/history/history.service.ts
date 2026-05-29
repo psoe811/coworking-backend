@@ -83,20 +83,44 @@ export async function getVersion(
     return rowToVersion(result.rows[0]);
 }
 
+const MAX_AUTO_VERSIONS = 50;
+
+// Löscht die ältesten automatischen Versionen (author_id = 'system') wenn das Limit überschritten wird.
+// Manuell gespeicherte Versionen (echte User-IDs) bleiben immer erhalten.
+export async function pruneAutoVersions(sessionId: string): Promise<void> {
+    await db.query(
+        `DELETE FROM history
+         WHERE session_id = $1
+           AND author_id = 'system'
+           AND id NOT IN (
+               SELECT id FROM history
+               WHERE session_id = $1 AND author_id = 'system'
+               ORDER BY version_number DESC
+               LIMIT $2
+           )`,
+        [sessionId, MAX_AUTO_VERSIONS]
+    );
+}
+
 export async function getDiff(
     sessionId: string,
     from: number,
     to: number
 ): Promise<{ from: number; to: number; diff: string[] } | undefined> {
-    const [v1, v2] = await Promise.all([
-        getVersion(sessionId, from),
-        getVersion(sessionId, to),
-    ]);
+    const result = await db.query(
+        `SELECT id, session_id, version_number, content, author_id, created_at
+         FROM history
+         WHERE session_id = $1 AND version_number IN ($2, $3)`,
+        [sessionId, from, to]
+    );
+
+    const v1 = result.rows.find(r => Number(r.version_number) === from);
+    const v2 = result.rows.find(r => Number(r.version_number) === to);
 
     if (!v1 || !v2) return undefined;
 
-    const oldLines = v1.content.split('\n');
-    const newLines = v2.content.split('\n');
+    const oldLines = String(v1.content).split('\n');
+    const newLines = String(v2.content).split('\n');
     const diff: string[] = [];
 
     for (let i = 0; i < Math.max(oldLines.length, newLines.length); i++) {

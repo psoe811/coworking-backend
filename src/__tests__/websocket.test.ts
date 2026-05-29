@@ -27,12 +27,13 @@ jest.mock('../config/redis', () => ({
     sadd: jest.fn().mockResolvedValue(1),
     srem: jest.fn().mockResolvedValue(1),
     smembers: jest.fn().mockResolvedValue([]),
+    publish: jest.fn().mockResolvedValue(1),
   },
   connectRedis: jest.fn().mockResolvedValue(undefined),
   subscriber: {
     subscribe: jest.fn().mockResolvedValue(undefined),
     on: jest.fn(),
-    unsubscribe: jest.fn(),
+    unsubscribe: jest.fn().mockResolvedValue(undefined),
   },
   CHANNEL: {
     sessionUpdates: jest.fn(),

@@ -12,6 +12,9 @@ export const db = new Pool({
   database: process.env.DB_NAME ?? 'projekt5',
   user: process.env.DB_USER ?? 'postgres',
   password: process.env.DB_PASSWORD ?? 'postgres',
+  max: 50,
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 5000,
 });
 
 // Wird beim Serverstart aufgerufen (siehe index.ts) um zu prüfen ob die DB erreichbar ist.

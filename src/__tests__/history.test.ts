@@ -294,10 +294,9 @@ describe('M7 — History Service (Logik)', () => {
       id: `id-${vn}`, session_id: 'session-diff', version_number: vn,
       content, author_id: 'user', created_at: new Date(),
     });
-    // getDiff ruft getVersion(from) und getVersion(to) parallel auf
+    // getDiff holt beide Versionen in einer Query
     dbQuery
-      .mockResolvedValueOnce({ rows: [makeRow(1, 'Zeile 1\nZeile ALT')] })
-      .mockResolvedValueOnce({ rows: [makeRow(2, 'Zeile 1\nZeile NEU')] });
+      .mockResolvedValueOnce({ rows: [makeRow(1, 'Zeile 1\nZeile ALT'), makeRow(2, 'Zeile 1\nZeile NEU')] });
 
     const { getDiff: svcDiff } = jest.requireActual('../services/history/history.service');
     const result = await svcDiff('session-diff', 1, 2);
@@ -312,8 +311,7 @@ describe('M7 — History Service (Logik)', () => {
       content, author_id: 'user', created_at: new Date(),
     });
     dbQuery
-      .mockResolvedValueOnce({ rows: [makeRow(1, 'unverändert\nalt')] })
-      .mockResolvedValueOnce({ rows: [makeRow(2, 'unverändert\nneu')] });
+      .mockResolvedValueOnce({ rows: [makeRow(1, 'unverändert\nalt'), makeRow(2, 'unverändert\nneu')] });
 
     const { getDiff: svcDiff } = jest.requireActual('../services/history/history.service');
     const result = await svcDiff('session-partial', 1, 2);
@@ -329,8 +327,7 @@ describe('M7 — History Service (Logik)', () => {
       content: 'identischer Inhalt', author_id: 'user', created_at: new Date(),
     });
     dbQuery
-      .mockResolvedValueOnce({ rows: [makeRow(1)] })
-      .mockResolvedValueOnce({ rows: [makeRow(2)] });
+      .mockResolvedValueOnce({ rows: [makeRow(1), makeRow(2)] });
 
     const { getDiff: svcDiff } = jest.requireActual('../services/history/history.service');
     const result = await svcDiff('session-same', 1, 2);
@@ -339,9 +336,9 @@ describe('M7 — History Service (Logik)', () => {
   });
 
   it('getDiff gibt undefined zurück wenn eine der Versionen nicht existiert', async () => {
+    // Nur Version 1 gefunden, Version 99 existiert nicht → eine Row zurück
     dbQuery
-      .mockResolvedValueOnce({ rows: [{ id: 'id-1', session_id: 'session-miss', version_number: 1, content: 'inhalt', author_id: 'user', created_at: new Date() }] })
-      .mockResolvedValueOnce({ rows: [] }); // Version 99 nicht gefunden
+      .mockResolvedValueOnce({ rows: [{ id: 'id-1', session_id: 'session-miss', version_number: 1, content: 'inhalt', author_id: 'user', created_at: new Date() }] });
 
     const { getDiff: svcDiff } = jest.requireActual('../services/history/history.service');
     expect(await svcDiff('session-miss', 1, 99)).toBeUndefined();

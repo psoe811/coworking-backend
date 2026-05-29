@@ -4,7 +4,10 @@
 import 'dotenv/config'; // lädt .env-Datei als erstes, damit alle Umgebungsvariablen verfügbar sind
 import express from 'express';
 import cors from 'cors';
-import morgan from 'morgan';
+import rateLimit from 'express-rate-limit';
+import helmet from 'helmet';
+import pinoHttp from 'pino-http';
+import { logger } from './config/logger';
 
 import { sessionRoutes } from './services/sessions/routes';
 import { historyRoutes } from './services/history/routes';
@@ -18,15 +21,20 @@ export const app = express();
 // ── Middleware ────────────────────────────────────────────────────────────────
 // Middleware läuft bei JEDER Anfrage in dieser Reihenfolge durch, bevor die Route antwortet.
 
+// Sicherheits-Header: X-Frame-Options, X-Content-Type-Options, HSTS u.a.
+// Muss als erstes stehen damit alle Antworten — auch Fehler — die Header tragen.
+app.use(helmet());
+
 // CORS: erlaubt Anfragen aus dem Browser (andere Domain/Port).
 // Ohne diesen Header blockiert der Browser die Antwort aus Sicherheitsgründen.
 app.use(cors({ origin: process.env.CORS_ORIGIN ?? '*' }));
 
 // Parst den Request-Body als JSON — ohne das ist req.body immer undefined.
-app.use(express.json());
+// Limit: 1MB — ausreichend für alle normalen Aktionen, verhindert übermäßig große Requests.
+app.use(express.json({ limit: '1mb' }));
 
-// Loggt jede Anfrage ins Terminal (Methode, Pfad, Status, Dauer). Nur für Entwicklung.
-app.use(morgan('dev'));
+// Loggt jede HTTP-Anfrage strukturiert (JSON in Prod, lesbar in Dev).
+app.use(pinoHttp({ logger }));
 
 // ── Öffentliche Routen (ohne Auth) ───────────────────────────────────────────
 
@@ -36,10 +44,22 @@ app.get('/health', (_req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
 });
 
+// ── Rate Limiting ─────────────────────────────────────────────────────────────
+// Begrenzt REST-API-Anfragen auf 200 pro 15 Minuten pro IP.
+// WebSocket-Traffic (Tippen, Sync) zählt nicht — nur explizite HTTP-Calls.
+const apiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 200,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: { message: 'Zu viele Anfragen — bitte in 15 Minuten erneut versuchen.', status: 429 } },
+});
+
 // ── Geschützte API-Routen (mit Auth) ─────────────────────────────────────────
 
 // authMiddleware läuft vor ALLEN /api-Routen — zentrale Authentifizierung an einer Stelle.
 // Jede Route darunter kann davon ausgehen, dass req.user gesetzt ist.
+app.use('/api', apiLimiter);
 app.use('/api', authMiddleware);
 app.use('/api/sessions', sessionRoutes);
 app.use('/api', historyRoutes);

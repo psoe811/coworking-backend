@@ -1,17 +1,31 @@
 import { Server } from 'http';
 import { WebSocketServer } from 'ws';
 import { setupWSConnection, setPersistence } from 'y-websocket/bin/utils';
-import { redis } from '../../config/redis';
+import { redis, subscriber } from '../../config/redis';
 import { db } from '../../config/db';
 import { validateToken } from '../../middleware/auth';
 import * as Y from 'yjs';
-import { createVersion } from '../history/history.service';
+import { createVersion, pruneAutoVersions } from '../history/history.service';
 
 const sessionConnections = new Map<string, Set<any>>();
 const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 const DEBOUNCE_MS = 5000;
 const REDIS_SNAPSHOT_TTL = 60 * 60 * 24; // 24 Stunden
+
+// ── Horizontale Skalierung: Redis Pub/Sub ────────────────
+// Einmaliger Handler: leitet eingehende Pub/Sub-Nachrichten an lokale WebSocket-Clients weiter.
+// Jede Server-Instanz empfängt so Broadcasts anderer Instanzen für ihre lokalen Clients.
+subscriber.on('message', (channel: string, message: string) => {
+  const match = channel.match(/^session:(.+):events$/);
+  if (!match) return;
+  const sessionId = match[1];
+  const connections = sessionConnections.get(sessionId);
+  if (!connections) return;
+  connections.forEach((ws) => {
+    if (ws.readyState === ws.OPEN) ws.send(message);
+  });
+});
 
 // ── M6 — Persistenz einrichten ──────────────────────────
 setPersistence({
@@ -101,7 +115,8 @@ setPersistence({
     try {
       const textContent = ydoc.getText('content').toString();
       await createVersion(sessionId, textContent, 'system');
-      console.log(`[M7] Historien-Eintrag erstellt: ${sessionId} ✅`);
+      await pruneAutoVersions(sessionId);
+      console.log(`[M7] Historien-Eintrag erstellt + bereinigt: ${sessionId} ✅`);
     } catch (err) {
       console.error(`[M7] Historien-Eintrag Fehler:`, err);
     }
@@ -176,8 +191,12 @@ export function setupWebSocketServer(server: Server): void {
 
     console.log(`[WS] connect | session: ${sessionId} | user: ${userId}`);
 
-    if (!sessionConnections.has(sessionId)) {
+    const isFirstLocalConnection = !sessionConnections.has(sessionId);
+    if (isFirstLocalConnection) {
       sessionConnections.set(sessionId, new Set());
+      // Erste lokale Verbindung für diese Session: Pub/Sub-Kanal abonnieren
+      subscriber.subscribe(`session:${sessionId}:events`)
+        .catch((err) => console.error(`[Pub/Sub] Subscribe Fehler:`, err));
     }
     sessionConnections.get(sessionId)?.add(ws);
 
@@ -198,6 +217,9 @@ export function setupWebSocketServer(server: Server): void {
       sessionConnections.get(sessionId)?.delete(ws);
       if (sessionConnections.get(sessionId)?.size === 0) {
         sessionConnections.delete(sessionId);
+        // Letzte lokale Verbindung weg: Pub/Sub-Kanal abbestellen
+        subscriber.unsubscribe(`session:${sessionId}:events`)
+          .catch((err) => console.error(`[Pub/Sub] Unsubscribe Fehler:`, err));
       }
       console.log(`[WS] disconnect | session: ${sessionId} | user: ${userId}`);
       redis.srem(`session:${sessionId}:users`, userId)
@@ -208,10 +230,6 @@ export function setupWebSocketServer(server: Server): void {
 }
 
 export function broadcastToSession(sessionId: string, data: unknown): void {
-  const connections = sessionConnections.get(sessionId);
-  if (!connections) return;
-  const message = JSON.stringify(data);
-  connections.forEach((ws) => {
-    if (ws.readyState === ws.OPEN) ws.send(message);
-  });
+  redis.publish(`session:${sessionId}:events`, JSON.stringify(data))
+    .catch((err) => console.error(`[Pub/Sub] Publish Fehler:`, err));
 }

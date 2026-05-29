@@ -40,7 +40,7 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
     ports:
-      - '5432:5432'           # auch von außen erreichbar (für DB-Tools wie DBeaver)
+      - '5432:5432'           # Entwicklung: extern erreichbar für DBeaver/psql — in Produktion geschlossen (docker-compose.prod.yml)
     volumes:
       - postgres_data:/var/lib/postgresql/data  # Daten überleben Container-Neustarts
     healthcheck:
@@ -54,7 +54,7 @@ services:
     image: redis:7-alpine
     restart: unless-stopped
     ports:
-      - '6379:6379'           # auch von außen erreichbar (für redis-cli)
+      - '6379:6379'           # Entwicklung: extern erreichbar für redis-cli — in Produktion geschlossen (docker-compose.prod.yml)
     volumes:
       - redis_data:/data      # persistente Daten (optional für Entwicklung)
     healthcheck:

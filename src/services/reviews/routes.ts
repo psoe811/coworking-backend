@@ -1,5 +1,5 @@
 import { Router, Request, Response, NextFunction } from 'express';
-import { addFeedback, createReview, getReview, sessionExists } from './review.service';
+import { addFeedback, createReview, getReview } from './review.service';
 import { broadcastToSession } from '../websocket/controller';
 
 export const reviewRoutes = Router();
@@ -14,15 +14,15 @@ reviewRoutes.post('/reviews', async (req: Request, res: Response, next: NextFunc
             return;
         }
 
-        if (!(await sessionExists(sessionId))) {
-            res.status(404).json({ error: { message: 'Session nicht gefunden', status: 404 } });
-            return;
-        }
-
         const review = await createReview(sessionId, requesterId);
         broadcastToSession(sessionId, { type: 'review.created', payload: review });
         res.status(201).json(review);
-    } catch (err) {
+    } catch (err: any) {
+        // PostgreSQL FK-Violation (23503): Session existiert nicht
+        if (err.code === '23503') {
+            res.status(404).json({ error: { message: 'Session nicht gefunden', status: 404 } });
+            return;
+        }
         next(err);
     }
 });

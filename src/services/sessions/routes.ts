@@ -91,3 +91,45 @@ sessionRoutes.get('/:id', async (req: Request, res: Response) => {
         res.status(500).json({ error: 'Interner Serverfehler' });
     }
 });
+
+// DELETE /sessions/:id — Session löschen (nur der Ersteller)
+// Löscht automatisch via ON DELETE CASCADE: Dokument, Kommentare, Reviews, History
+sessionRoutes.delete('/:id', async (req: Request, res: Response) => {
+    const { id } = req.params;
+    const requestingUserId = req.user?.id ?? 'dev-user';
+
+    try {
+        // Erst prüfen ob Session existiert und wer sie erstellt hat
+        const sessionResult = await db.query(
+            `SELECT id, created_by FROM sessions WHERE id = $1`,
+            [id]
+        );
+
+        if (sessionResult.rows.length === 0) {
+            res.status(404).json({ error: 'Session nicht gefunden' });
+            return;
+        }
+
+        const session = sessionResult.rows[0];
+
+        // Nur der Ersteller darf löschen
+        if (session.created_by !== requestingUserId) {
+            res.status(403).json({ error: 'Nur der Ersteller darf die Session löschen' });
+            return;
+        }
+
+        // Session löschen — ON DELETE CASCADE entfernt alle zugehörigen Daten
+        await db.query(`DELETE FROM sessions WHERE id = $1`, [id]);
+
+        // Redis-Einträge für diese Session bereinigen
+        const keys = await redis.keys(`session:${id}:*`);
+        if (keys.length > 0) await redis.del(...keys);
+
+        console.log(`[Sessions] Session gelöscht: ${id}`);
+        res.status(204).send();
+
+    } catch (error) {
+        console.error('[Sessions] Fehler beim Löschen:', error);
+        res.status(500).json({ error: 'Interner Serverfehler' });
+    }
+});

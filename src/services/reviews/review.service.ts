@@ -1,14 +1,5 @@
 import { db } from '../../config/db';
 
-export async function sessionExists(sessionId: string): Promise<boolean> {
-    const result = await db.query(
-        'SELECT id FROM sessions WHERE id = $1',
-        [sessionId]
-    );
-
-    return result.rows.length > 0;
-}
-
 export async function createReview(
     sessionId: string,
     requesterId: string,

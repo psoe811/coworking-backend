@@ -37,7 +37,6 @@ describe('M9 — Peer Review Workflow', () => {
     describe('POST /api/reviews', () => {
         it('erstellt eine neue Review und gibt 201 zurück', async () => {
             (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [FAKE_SESSION] })
                 .mockResolvedValueOnce({ rows: [FAKE_REVIEW] });
 
             const res = await request(app)
@@ -59,7 +58,8 @@ describe('M9 — Peer Review Workflow', () => {
         });
 
         it('gibt 404 zurück wenn Session nicht existiert', async () => {
-            (db.query as jest.Mock).mockResolvedValueOnce({ rows: [] });
+            const fkError = Object.assign(new Error('FK violation'), { code: '23503' });
+            (db.query as jest.Mock).mockRejectedValueOnce(fkError);
 
             const res = await request(app)
                 .post('/api/reviews')
@@ -70,7 +70,6 @@ describe('M9 — Peer Review Workflow', () => {
 
         it('sendet WebSocket-Broadcast nach Erstellung', async () => {
             (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [FAKE_SESSION] })
                 .mockResolvedValueOnce({ rows: [FAKE_REVIEW] });
 
             await request(app)
@@ -175,7 +174,6 @@ describe('M9 — Peer Review Workflow', () => {
     describe('Status-Workflow', () => {
         it('neu erstellte Review hat immer den Status "offen"', async () => {
             (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [FAKE_SESSION] })
                 .mockResolvedValueOnce({ rows: [{ ...FAKE_REVIEW, status: 'offen' }] });
 
             const res = await request(app)
@@ -303,7 +301,6 @@ describe('M9 — Peer Review Workflow', () => {
         it('erstellt eine Review die optional an eine Version gebunden ist', async () => {
             const reviewWithVersion = { ...FAKE_REVIEW, version_id: 'version-uuid-1' };
             (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [FAKE_SESSION] })
                 .mockResolvedValueOnce({ rows: [reviewWithVersion] });
 
             const res = await request(app)
@@ -316,7 +313,6 @@ describe('M9 — Peer Review Workflow', () => {
 
         it('erstellt eine Review ohne version_id wenn keine Version angegeben wird', async () => {
             (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [FAKE_SESSION] })
                 .mockResolvedValueOnce({ rows: [FAKE_REVIEW] });
 
             const res = await request(app)
