@@ -436,7 +436,11 @@
 
 <script type="module">
   import * as Y from 'https://esm.sh/yjs@13.6.30'
-  import { WebsocketProvider } from 'https://esm.sh/y-websocket@2.1.0'
+  // ?deps=yjs@13.6.30 ist zwingend: ohne diesen Pin zieht y-websocket über seinen
+  // eigenen Range (^13.5.6) eine ABWEICHENDE yjs-Version (aktuell 13.6.31) nach.
+  // Dann existieren ZWEI yjs-Instanzen im Browser → Sync-Updates greifen nicht auf
+  // das sichtbare Y.Doc → neue Teilnehmer sehen einen leeren Editor (siehe Doku 20.1).
+  import { WebsocketProvider } from 'https://esm.sh/y-websocket@2.1.0?deps=yjs@13.6.30'
 
   const API    = ''   // same-origin — Seite wird von http://localhost:3000/ui/ ausgeliefert
   const WS_URL = `ws://${location.host}/sync`
