@@ -75,14 +75,22 @@ describe('M7 — Versionsverlauf (Routen)', () => {
       expect(createVersion).toHaveBeenCalledWith('session-123', 'SELECT 1', 'dev-user');
     });
 
-    it('verwendet leeren String als Fallback wenn content fehlt', async () => {
-      (createVersion as jest.Mock).mockResolvedValueOnce({ ...FAKE_VERSION, content: '' });
-
-      await request(app)
+    it('gibt 400 zurück wenn content fehlt oder leer ist', async () => {
+      const res = await request(app)
         .post('/api/sessions/session-123/history')
         .send({});
 
-      expect(createVersion).toHaveBeenCalledWith('session-123', '', expect.any(String));
+      expect(res.status).toBe(400);
+      expect(createVersion).not.toHaveBeenCalled();
+    });
+
+    it('gibt 400 zurück wenn content nur aus Leerzeichen besteht', async () => {
+      const res = await request(app)
+        .post('/api/sessions/session-123/history')
+        .send({ content: '   ' });
+
+      expect(res.status).toBe(400);
+      expect(createVersion).not.toHaveBeenCalled();
     });
   });
 
@@ -131,6 +139,11 @@ describe('M7 — Versionsverlauf (Routen)', () => {
 
     it('gibt 400 zurück wenn offset negativ ist', async () => {
       const res = await request(app).get('/api/sessions/session-123/history?offset=-1');
+      expect(res.status).toBe(400);
+    });
+
+    it('gibt 400 zurück wenn limit größer als 200 ist', async () => {
+      const res = await request(app).get('/api/sessions/session-123/history?limit=201');
       expect(res.status).toBe(400);
     });
   });

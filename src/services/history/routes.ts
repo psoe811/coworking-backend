@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import { createVersion, getDiff, getHistory, getVersion } from './history.service';
 
 export const historyRoutes = Router();
@@ -8,68 +8,85 @@ export const historyRoutes = Router();
 // GET  /sessions/:id/history/:version     – einen bestimmten alten Stand laden
 // POST /sessions/:id/history              – neue Version manuell anlegen
 
-historyRoutes.get('/sessions/:id/history', async (req, res) => {
+historyRoutes.get('/sessions/:id/history', async (req: Request, res: Response, next: NextFunction) => {
     const sessionId = req.params.id;
+    const MAX_LIMIT = 200;
     const limit  = req.query.limit  !== undefined ? Number(req.query.limit)  : 50;
     const offset = req.query.offset !== undefined ? Number(req.query.offset) : 0;
 
-    if (Number.isNaN(limit) || Number.isNaN(offset) || limit < 1 || offset < 0) {
-        return res.status(400).json({ message: 'limit muss ≥ 1 und offset muss ≥ 0 sein' });
+    if (Number.isNaN(limit) || Number.isNaN(offset) || limit < 1 || offset < 0 || limit > MAX_LIMIT) {
+        res.status(400).json({ error: { message: `limit muss zwischen 1 und ${MAX_LIMIT} liegen, offset muss ≥ 0 sein`, status: 400 } });
+        return;
     }
 
-    const history = await getHistory(sessionId, limit, offset);
-    res.json(history);
+    try {
+        const history = await getHistory(sessionId, limit, offset);
+        res.json(history);
+    } catch (err) {
+        next(err);
+    }
 });
 
-historyRoutes.get('/sessions/:id/history/diff', async (req, res) => {
+historyRoutes.get('/sessions/:id/history/diff', async (req: Request, res: Response, next: NextFunction) => {
     const sessionId = req.params.id;
     const from = Number(req.query.from);
     const to   = Number(req.query.to);
 
-    if (Number.isNaN(from) || Number.isNaN(to)) {
-        return res.status(400).json({
-            message: 'from und to müssen gültige Versionsnummern sein',
-        });
+    if (!req.query.from || !req.query.to || Number.isNaN(from) || Number.isNaN(to)) {
+        res.status(400).json({ error: { message: 'from und to müssen gültige Versionsnummern sein', status: 400 } });
+        return;
     }
 
-    const diff = await getDiff(sessionId, from, to);
+    try {
+        const diff = await getDiff(sessionId, from, to);
 
-    if (!diff) {
-        return res.status(404).json({
-            message: 'Versionen für Diff nicht gefunden',
-        });
+        if (!diff) {
+            res.status(404).json({ error: { message: 'Versionen für Diff nicht gefunden', status: 404 } });
+            return;
+        }
+
+        res.json(diff);
+    } catch (err) {
+        next(err);
     }
-
-    res.json(diff);
 });
 
-historyRoutes.get('/sessions/:id/history/:version', async (req, res) => {
+historyRoutes.get('/sessions/:id/history/:version', async (req: Request, res: Response, next: NextFunction) => {
     const sessionId     = req.params.id;
     const versionNumber = Number(req.params.version);
 
     if (Number.isNaN(versionNumber)) {
-        return res.status(400).json({
-            message: 'Version muss eine gültige Zahl sein',
-        });
+        res.status(400).json({ error: { message: 'Version muss eine gültige Zahl sein', status: 400 } });
+        return;
     }
 
-    const version = await getVersion(sessionId, versionNumber);
+    try {
+        const version = await getVersion(sessionId, versionNumber);
 
-    if (!version) {
-        return res.status(404).json({ message: 'Version nicht gefunden' });
+        if (!version) {
+            res.status(404).json({ error: { message: 'Version nicht gefunden', status: 404 } });
+            return;
+        }
+
+        res.json(version);
+    } catch (err) {
+        next(err);
     }
-
-    res.json(version);
 });
 
-historyRoutes.post('/sessions/:id/history', async (req, res) => {
+historyRoutes.post('/sessions/:id/history', async (req: Request, res: Response, next: NextFunction) => {
     const sessionId = req.params.id;
+    const content: string = typeof req.body.content === 'string' ? req.body.content : '';
 
-    const version = await createVersion(
-        sessionId,
-        req.body.content ?? '',
-        req.user!.id
-    );
+    if (content.trim().length === 0) {
+        res.status(400).json({ error: { message: 'content darf nicht leer sein', status: 400 } });
+        return;
+    }
 
-    res.status(201).json(version);
+    try {
+        const version = await createVersion(sessionId, content, req.user!.id);
+        res.status(201).json(version);
+    } catch (err) {
+        next(err);
+    }
 });

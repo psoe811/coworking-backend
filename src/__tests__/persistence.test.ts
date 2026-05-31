@@ -139,8 +139,10 @@ describe('M6 — Sync-Persistenz (setPersistence Callbacks)', () => {
       // Debounce-Timer ablaufen lassen und alle Promises auflösen
       await jest.advanceTimersByTimeAsync(5000);
 
+      // Debounce verwendet jetzt UPSERT (INSERT ON CONFLICT) statt reinem UPDATE,
+      // damit auch neu angelegte Sessions (noch kein documents-Eintrag) korrekt gespeichert werden.
       expect(db.query).toHaveBeenCalledWith(
-        expect.stringContaining('UPDATE documents'),
+        expect.stringContaining('INSERT INTO documents'),
         expect.arrayContaining(['session-debounce'])
       );
       expect(redis.set).toHaveBeenCalledWith(
@@ -171,8 +173,9 @@ describe('M6 — Sync-Persistenz (setPersistence Callbacks)', () => {
       // Jetzt 5 Sekunden warten bis der letzte Timer abläuft
       await jest.advanceTimersByTimeAsync(5000);
 
+      // UPSERT (INSERT ON CONFLICT) statt reinem UPDATE — prüfe auf INSERT INTO documents
       const updateCalls = (db.query as jest.Mock).mock.calls
-        .filter(([sql]: [string]) => sql.includes('UPDATE documents'));
+        .filter(([sql]: [string]) => sql.includes('INSERT INTO documents'));
       expect(updateCalls).toHaveLength(1);
 
       jest.useRealTimers();

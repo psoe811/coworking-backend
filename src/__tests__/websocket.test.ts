@@ -35,10 +35,6 @@ jest.mock('../config/redis', () => ({
     on: jest.fn(),
     unsubscribe: jest.fn().mockResolvedValue(undefined),
   },
-  CHANNEL: {
-    sessionUpdates: jest.fn(),
-    activeUsers: jest.fn(),
-  },
 }));
 
 // y-websocket Protokoll-Logik ausblenden — wir testen nur Routing und Redis, nicht das Yjs-Protokoll.

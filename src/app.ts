@@ -2,6 +2,7 @@
 // Bewusst getrennt von index.ts, damit Tests (Jest/supertest) die App direkt importieren können
 // ohne einen echten Server zu starten.
 import 'dotenv/config'; // lädt .env-Datei als erstes, damit alle Umgebungsvariablen verfügbar sind
+import path from 'path';
 import express from 'express';
 import cors from 'cors';
 import rateLimit from 'express-rate-limit';
@@ -18,6 +19,14 @@ import { errorHandler } from './middleware/errorHandler';
 
 export const app = express();
 
+// ── Statische Test-UI (nur in Entwicklung, VOR Helmet) ───────────────────────
+// Muss VOR app.use(helmet()) stehen — sonst setzt Helmet einen CSP-Header der
+// externe ESM-Imports von https://esm.sh/ blockiert und alle Buttons lahmlegt.
+// Ausgeliefert unter /ui/ → http://localhost:3000/ui/volltest.html
+if (process.env.NODE_ENV !== 'production') {
+  app.use('/ui', express.static(path.join(__dirname, '../test')));
+}
+
 // ── Middleware ────────────────────────────────────────────────────────────────
 // Middleware läuft bei JEDER Anfrage in dieser Reihenfolge durch, bevor die Route antwortet.
 
@@ -27,6 +36,10 @@ app.use(helmet());
 
 // CORS: erlaubt Anfragen aus dem Browser (andere Domain/Port).
 // Ohne diesen Header blockiert der Browser die Antwort aus Sicherheitsgründen.
+// QUAL-7: In Produktion muss CORS_ORIGIN explizit gesetzt sein — kein stilles Wildcard-Fallback.
+if (process.env.NODE_ENV === 'production' && !process.env.CORS_ORIGIN) {
+  throw new Error('CORS_ORIGIN muss in Produktion gesetzt sein (z.B. https://meine-hochschule.de)');
+}
 app.use(cors({ origin: process.env.CORS_ORIGIN ?? '*' }));
 
 // Parst den Request-Body als JSON — ohne das ist req.body immer undefined.

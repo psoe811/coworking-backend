@@ -24,16 +24,13 @@ jest.mock('../config/redis', () => ({
     smembers: jest.fn(),
     sadd: jest.fn().mockResolvedValue(1),
     srem: jest.fn().mockResolvedValue(1),
+    del: jest.fn().mockResolvedValue(1),
   },
   connectRedis: jest.fn().mockResolvedValue(undefined),
   subscriber: {
     subscribe: jest.fn().mockResolvedValue(undefined),
     on: jest.fn(),
     unsubscribe: jest.fn(),
-  },
-  CHANNEL: {
-    sessionUpdates: jest.fn(),
-    activeUsers: jest.fn(),
   },
 }));
 
@@ -52,7 +49,7 @@ describe('M5 — Session Manager (REST)', () => {
       (db.query as jest.Mock).mockReset();
     });
 
-    // Hauptpfad: Session mit allen Pflichtfeldern erstellen → DB schreibt, Server antwortet mit 201.
+    // Hauptpfad: Session mit name erstellen → created_by kommt aus req.user (auth), nicht aus Body.
     it('erstellt eine Session und gibt 201 zurück', async () => {
       // Session-Erstellung läuft in einer Transaction: BEGIN + INSERT sessions + INSERT documents + COMMIT
       (db.query as jest.Mock)
@@ -63,7 +60,7 @@ describe('M5 — Session Manager (REST)', () => {
 
       const res = await request(app)
         .post('/api/sessions')
-        .send({ name: 'test-session', created_by: 'dev-user' });
+        .send({ name: 'test-session' });
 
       expect(res.status).toBe(201);
       expect(res.body.id).toBe('abc-123-uuid');
@@ -76,25 +73,25 @@ describe('M5 — Session Manager (REST)', () => {
     it('gibt 400 zurück wenn name fehlt', async () => {
       const res = await request(app)
         .post('/api/sessions')
-        .send({ created_by: 'dev-user' });
-
-      expect(res.status).toBe(400);
-    });
-
-    // Validierung: created_by ist Pflichtfeld — der Ersteller muss immer bekannt sein.
-    it('gibt 400 zurück wenn created_by fehlt', async () => {
-      const res = await request(app)
-        .post('/api/sessions')
-        .send({ name: 'test-session' });
-
-      expect(res.status).toBe(400);
-    });
-
-    // Edge Case: komplett leerer Body darf nicht zu einem 500-Absturz führen.
-    it('gibt 400 zurück bei leerem Body', async () => {
-      const res = await request(app)
-        .post('/api/sessions')
         .send({});
+
+      expect(res.status).toBe(400);
+    });
+
+    // Validierung: name muss ein String sein — kein Objekt, Array oder Zahl.
+    it('gibt 400 zurück wenn name kein String ist', async () => {
+      const res = await request(app)
+        .post('/api/sessions')
+        .send({ name: { hack: true } });
+
+      expect(res.status).toBe(400);
+    });
+
+    // Validierung: name darf nicht nur aus Leerzeichen bestehen.
+    it('gibt 400 zurück wenn name nur aus Leerzeichen besteht', async () => {
+      const res = await request(app)
+        .post('/api/sessions')
+        .send({ name: '   ' });
 
       expect(res.status).toBe(400);
     });
@@ -144,6 +141,49 @@ describe('M5 — Session Manager (REST)', () => {
       const res = await request(app).get('/api/sessions/nicht-existent');
 
       expect(res.status).toBe(404);
+    });
+  });
+
+  describe('DELETE /api/sessions/:id', () => {
+    beforeEach(() => {
+      (db.query as jest.Mock).mockReset();
+    });
+
+    // Normalfall: Ersteller löscht eigene Session → 1 DB-Query, Redis bereinigt, 204.
+    it('löscht die Session und gibt 204 zurück wenn der Ersteller die Anfrage stellt', async () => {
+      // Atomare DELETE-Query gibt gelöschte Row zurück (Ersteller = anfragender User)
+      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [{ id: 'abc-123-uuid' }] });
+
+      const res = await request(app).delete('/api/sessions/abc-123-uuid');
+
+      expect(res.status).toBe(204);
+      expect(redis.del).toHaveBeenCalled();
+    });
+
+    // Sicherheit: anderer User versucht eine fremde Session zu löschen → 403.
+    it('gibt 403 zurück wenn der anfragende User nicht der Ersteller ist', async () => {
+      // Atomare DELETE: 0 Rows (created_by stimmt nicht überein)
+      (db.query as jest.Mock)
+        .mockResolvedValueOnce({ rows: [] })              // DELETE liefert 0 Rows
+        .mockResolvedValueOnce({ rows: [FAKE_SESSION] }); // SELECT zeigt: Session existiert
+
+      const res = await request(app).delete('/api/sessions/abc-123-uuid');
+
+      expect(res.status).toBe(403);
+      expect(redis.del).not.toHaveBeenCalled();
+    });
+
+    // Fehlerfall: Session existiert nicht → 404.
+    it('gibt 404 zurück wenn die Session nicht existiert', async () => {
+      // Atomare DELETE: 0 Rows (nicht gefunden)
+      (db.query as jest.Mock)
+        .mockResolvedValueOnce({ rows: [] })  // DELETE liefert 0 Rows
+        .mockResolvedValueOnce({ rows: [] }); // SELECT: Session existiert auch nicht
+
+      const res = await request(app).delete('/api/sessions/nicht-existent');
+
+      expect(res.status).toBe(404);
+      expect(redis.del).not.toHaveBeenCalled();
     });
   });
 

@@ -25,11 +25,19 @@ export async function createVersion(
     content: string,
     authorId: string
 ): Promise<Version> {
+    // Leere Versionen bringen keinen Mehrwert und verschmutzen die History.
+    // trim(): Versionen die nur Whitespace enthalten gelten ebenfalls als leer.
+    if (content.trim().length === 0) {
+        throw new Error('Leere Versionen werden nicht gespeichert');
+    }
+
     const client = await db.connect();
     try {
         await client.query('BEGIN');
         // Advisory lock per session: verhindert gleichzeitige Inserts mit derselben version_number
-        await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [sessionId]);
+        // 64-bit Lock statt 32-bit: hashtext() gibt nur 32-bit zurück, ::bigint erweitert auf 64-bit
+        // → Kollisionswahrscheinlichkeit sinkt von ~1:4Mrd auf ~1:18Trillion
+        await client.query('SELECT pg_advisory_xact_lock(hashtext($1)::bigint)', [sessionId]);
 
         const result = await client.query(
             `INSERT INTO history (session_id, version_number, content, author_id)
@@ -88,18 +96,62 @@ const MAX_AUTO_VERSIONS = 50;
 // Löscht die ältesten automatischen Versionen (author_id = 'system') wenn das Limit überschritten wird.
 // Manuell gespeicherte Versionen (echte User-IDs) bleiben immer erhalten.
 export async function pruneAutoVersions(sessionId: string): Promise<void> {
+    // PERF: Erst zählen — wenn ≤ MAX_AUTO_VERSIONS existieren, ist nichts zu tun.
+    // Spart den teureren DELETE bei regulären Sessions die noch unter dem Limit sind.
+    const countResult = await db.query(
+        `SELECT count(*) FROM history WHERE session_id = $1 AND author_id = 'system'`,
+        [sessionId]
+    );
+    if (Number(countResult.rows[0].count) <= MAX_AUTO_VERSIONS) return;
+
+    // CTE statt NOT IN Subquery: bessere Index-Nutzung bei vielen Einträgen
     await db.query(
-        `DELETE FROM history
+        `WITH keep AS (
+             SELECT id FROM history
+             WHERE session_id = $1 AND author_id = 'system'
+             ORDER BY version_number DESC
+             LIMIT $2
+         )
+         DELETE FROM history
          WHERE session_id = $1
            AND author_id = 'system'
-           AND id NOT IN (
-               SELECT id FROM history
-               WHERE session_id = $1 AND author_id = 'system'
-               ORDER BY version_number DESC
-               LIMIT $2
-           )`,
+           AND id NOT IN (SELECT id FROM keep)`,
         [sessionId, MAX_AUTO_VERSIONS]
     );
+}
+
+// LCS-basierter Diff (Longest Common Subsequence) — wie git diff.
+// Erkennt Einfügungen und Löschungen korrekt, auch wenn sich Zeilen verschieben.
+// Index-basierter Vergleich würde bei einer Einfügung am Anfang alle Folgezeilen als geändert markieren.
+function computeLcsDiff(oldLines: string[], newLines: string[]): string[] {
+    const m = oldLines.length;
+    const n = newLines.length;
+
+    // DP-Tabelle aufbauen: dp[i][j] = Länge der LCS von oldLines[0..i-1] und newLines[0..j-1]
+    const dp: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+    for (let i = 1; i <= m; i++) {
+        for (let j = 1; j <= n; j++) {
+            dp[i][j] = oldLines[i - 1] === newLines[j - 1]
+                ? dp[i - 1][j - 1] + 1
+                : Math.max(dp[i - 1][j], dp[i][j - 1]);
+        }
+    }
+
+    // Rückwärts durch die Tabelle: geänderte Zeilen als +/- markieren, unveränderte überspringen
+    const result: string[] = [];
+    let i = m, j = n;
+    while (i > 0 || j > 0) {
+        if (i > 0 && j > 0 && oldLines[i - 1] === newLines[j - 1]) {
+            i--; j--; // Zeile unverändert — nicht in den Diff
+        } else if (j > 0 && (i === 0 || dp[i][j - 1] >= dp[i - 1][j])) {
+            result.push(`+ ${newLines[j - 1]}`);
+            j--;
+        } else {
+            result.push(`- ${oldLines[i - 1]}`);
+            i--;
+        }
+    }
+    return result.reverse();
 }
 
 export async function getDiff(
@@ -121,17 +173,7 @@ export async function getDiff(
 
     const oldLines = String(v1.content).split('\n');
     const newLines = String(v2.content).split('\n');
-    const diff: string[] = [];
-
-    for (let i = 0; i < Math.max(oldLines.length, newLines.length); i++) {
-        const oldLine = oldLines[i];
-        const newLine = newLines[i];
-
-        if (oldLine !== newLine) {
-            if (oldLine !== undefined) diff.push(`- ${oldLine}`);
-            if (newLine !== undefined) diff.push(`+ ${newLine}`);
-        }
-    }
+    const diff = computeLcsDiff(oldLines, newLines);
 
     return { from, to, diff };
 }

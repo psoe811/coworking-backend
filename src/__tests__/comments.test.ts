@@ -20,10 +20,6 @@ jest.mock('../config/redis', () => ({
     psubscribe: jest.fn().mockResolvedValue(undefined),
   },
   connectRedis: jest.fn().mockResolvedValue(undefined),
-  CHANNEL: {
-    sessionUpdates: jest.fn(),
-    activeUsers: jest.fn(),
-  },
 }));
 
 // WebSocket-Controller mocken damit broadcastToSession-Aufrufe überprüft werden können.
@@ -141,11 +137,10 @@ describe('M8 — Kommentar-Service (REST)', () => {
   });
 
   describe('DELETE /api/comments/:id', () => {
-    // Hauptpfad: eigener Kommentar wird gelöscht → 204.
+    // Hauptpfad: eigener Kommentar wird gelöscht → 204 + Broadcast.
     it('löscht eigenen Kommentar und gibt 204 zurück', async () => {
-      // Erster Query: Kommentar holen → author_id stimmt mit dev-user überein.
       (db.query as jest.Mock)
-        .mockResolvedValueOnce({ rows: [{ author_id: 'dev-user' }] })
+        .mockResolvedValueOnce({ rows: [{ author_id: 'dev-user', session_id: 'session-uuid-456' }] })
         .mockResolvedValueOnce({ rows: [] });
 
       const res = await request(app).delete('/api/comments/comment-uuid-123');
@@ -153,9 +148,32 @@ describe('M8 — Kommentar-Service (REST)', () => {
       expect(res.status).toBe(204);
     });
 
+    // Abnahmekriterium: gelöschter Kommentar erscheint sofort bei allen anderen Clients als entfernt.
+    it('sendet nach dem Löschen einen Broadcast mit der korrekten session_id', async () => {
+      (db.query as jest.Mock)
+        .mockResolvedValueOnce({ rows: [{ author_id: 'dev-user', session_id: 'session-uuid-456' }] })
+        .mockResolvedValueOnce({ rows: [] });
+
+      await request(app).delete('/api/comments/comment-uuid-123');
+
+      expect(broadcastToSession).toHaveBeenCalledWith('session-uuid-456', {
+        type: 'comment_deleted',
+        payload: { id: 'comment-uuid-123' },
+      });
+    });
+
+    // Sicherheit: kein Broadcast wenn der User nicht der Autor ist.
+    it('sendet keinen Broadcast wenn keine Berechtigung vorliegt (403)', async () => {
+      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [{ author_id: 'anderer-user', session_id: 'session-uuid-456' }] });
+
+      await request(app).delete('/api/comments/comment-uuid-123');
+
+      expect(broadcastToSession).not.toHaveBeenCalled();
+    });
+
     // Berechtigungsprüfung: fremder Kommentar darf nicht gelöscht werden → 403.
     it('gibt 403 zurück wenn der Kommentar einem anderen Nutzer gehört', async () => {
-      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [{ author_id: 'anderer-user' }] });
+      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [{ author_id: 'anderer-user', session_id: 'session-uuid-456' }] });
 
       const res = await request(app).delete('/api/comments/comment-uuid-123');
 
@@ -169,6 +187,50 @@ describe('M8 — Kommentar-Service (REST)', () => {
       const res = await request(app).delete('/api/comments/nicht-existent');
 
       expect(res.status).toBe(404);
+    });
+  });
+
+  describe('POST /api/sessions/:id/comments — position-Validierung', () => {
+    it('akzeptiert einen Kommentar ohne position (optional)', async () => {
+      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [FAKE_COMMENT] });
+
+      const res = await request(app)
+        .post('/api/sessions/session-uuid-456/comments')
+        .send({ content: 'Ohne Position' });
+
+      expect(res.status).toBe(201);
+    });
+
+    it('gibt 400 zurück wenn position kein Objekt ist', async () => {
+      const res = await request(app)
+        .post('/api/sessions/session-uuid-456/comments')
+        .send({ content: 'Test', position: 'falsch' });
+
+      expect(res.status).toBe(400);
+    });
+
+    it('gibt 400 zurück wenn position.line kein Integer ist', async () => {
+      const res = await request(app)
+        .post('/api/sessions/session-uuid-456/comments')
+        .send({ content: 'Test', position: { line: 1.5, character: 0 } });
+
+      expect(res.status).toBe(400);
+    });
+
+    it('gibt 400 zurück wenn position.line negativ ist', async () => {
+      const res = await request(app)
+        .post('/api/sessions/session-uuid-456/comments')
+        .send({ content: 'Test', position: { line: -1, character: 0 } });
+
+      expect(res.status).toBe(400);
+    });
+
+    it('gibt 400 zurück wenn position.character fehlt', async () => {
+      const res = await request(app)
+        .post('/api/sessions/session-uuid-456/comments')
+        .send({ content: 'Test', position: { line: 1 } });
+
+      expect(res.status).toBe(400);
     });
   });
 

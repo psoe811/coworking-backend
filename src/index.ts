@@ -5,7 +5,7 @@ import { createServer } from 'http';
 import { app } from './app';
 import { connectDB, db } from './config/db';
 import { connectRedis, redis } from './config/redis';
-import { setupWebSocketServer } from './services/websocket/controller';
+import { closeWebSocketServer, setupWebSocketServer } from './services/websocket/controller';
 import { logger } from './config/logger';
 
 // Express allein kann keine WebSockets — deshalb wird die App in einen HTTP-Server eingebettet.
@@ -27,10 +27,21 @@ async function start() {
 
   // Geister-User aus vorigen Serverläufen bereinigen (Crash, Kill, Neustart).
   // Ohne diesen Schritt zeigt GET /sessions/:id nach jedem Neustart veraltete User-Listen.
-  const staleKeys = await redis.keys('session:*:users');
-  if (staleKeys.length > 0) {
-    await redis.del(...staleKeys);
-    logger.info({ count: staleKeys.length }, '[Start] Veraltete User-Sets bereinigt');
+  // SCAN statt KEYS: nicht-blockierend — Redis kann während des Scans weiter arbeiten.
+  {
+    const staleKeys: string[] = [];
+    let cursor = '0';
+    do {
+      const [nextCursor, batch] = await redis.scan(cursor, 'MATCH', 'session:*:users', 'COUNT', 100);
+      staleKeys.push(...batch);
+      cursor = nextCursor;
+    } while (cursor !== '0');
+
+    if (staleKeys.length > 0) {
+      // Array statt Spread: redis.del(...keys) crasht bei sehr vielen Keys durch Stack-Overflow
+      await redis.del(staleKeys);
+      logger.info({ count: staleKeys.length }, '[Start] Veraltete User-Sets bereinigt');
+    }
   }
 
   httpServer.listen(PORT, () => {
@@ -46,22 +57,39 @@ start().catch(err => {
 });
 
 // Geordnetes Herunterfahren bei SIGTERM (Docker-Stop) und SIGINT (Ctrl+C).
-// Stellt sicher dass laufende DB-Operationen abgeschlossen werden bevor der Prozess endet.
+// Reihenfolge: (1) WS-Verbindungen schließen → (2) HTTP-Server stoppen → (3) DB + Redis trennen.
+// httpServer.close() allein reicht nicht — lang-lebige WS-Verbindungen blockieren den Callback.
+// Timeout-Fallback: nach 10s erzwungener Exit, falls eine Ressource nicht antworten.
 async function shutdown(signal: string): Promise<void> {
   logger.info({ signal }, '[Shutdown] Server wird heruntergefahren');
 
-  httpServer.close(async () => {
-    try {
-      await db.end();
-      logger.info('[Shutdown] PostgreSQL-Pool geschlossen');
-      await redis.quit();
-      logger.info('[Shutdown] Redis-Verbindung geschlossen');
-      process.exit(0);
-    } catch (err) {
-      logger.error({ err }, '[Shutdown] Fehler beim Schließen');
-      process.exit(1);
-    }
-  });
+  // Erzwungener Exit nach 10 Sekunden, falls der Shutdown hängt
+  const forceExit = setTimeout(() => {
+    logger.error('[Shutdown] Timeout — erzwungener Exit nach 10s');
+    process.exit(1);
+  }, 10_000);
+  forceExit.unref(); // Verhindert dass der Timer den Prozess am Leben hält
+
+  try {
+    // Schritt 1: Alle WebSocket-Verbindungen sauber schließen
+    await closeWebSocketServer();
+
+    // Schritt 2: HTTP-Server stoppen (nimmt keine neuen Verbindungen mehr an)
+    await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    logger.info('[Shutdown] HTTP-Server gestoppt');
+
+    // Schritt 3: Datenbankverbindungen trennen
+    await db.end();
+    logger.info('[Shutdown] PostgreSQL-Pool geschlossen');
+    await redis.quit();
+    logger.info('[Shutdown] Redis-Verbindung geschlossen');
+
+    clearTimeout(forceExit);
+    process.exit(0);
+  } catch (err) {
+    logger.error({ err }, '[Shutdown] Fehler beim Schließen');
+    process.exit(1);
+  }
 }
 
 process.on('SIGTERM', () => shutdown('SIGTERM'));

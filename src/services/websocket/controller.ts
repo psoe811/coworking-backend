@@ -1,14 +1,16 @@
 import { Server } from 'http';
-import { WebSocketServer } from 'ws';
-import { setupWSConnection, setPersistence } from 'y-websocket/bin/utils';
+import { WebSocket, WebSocketServer } from 'ws';
+import { setupWSConnection, setPersistence, docs as yjsDocs } from 'y-websocket/bin/utils';
 import { redis, subscriber } from '../../config/redis';
 import { db } from '../../config/db';
 import { validateToken } from '../../middleware/auth';
+import { logger } from '../../config/logger';
 import * as Y from 'yjs';
 import { createVersion, pruneAutoVersions } from '../history/history.service';
 
-const sessionConnections = new Map<string, Set<any>>();
+const sessionConnections = new Map<string, Set<WebSocket>>();
 const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+let wss: WebSocketServer | null = null;
 
 const DEBOUNCE_MS = 5000;
 const REDIS_SNAPSHOT_TTL = 60 * 60 * 24; // 24 Stunden
@@ -37,7 +39,7 @@ setPersistence({
       const cached = await redis.getBuffer(`session:${sessionId}:snapshot`);
       if (cached) {
         Y.applyUpdate(ydoc, cached);
-        console.log(`[M6] Snapshot aus Redis geladen: ${sessionId} ✅`);
+        logger.info({ sessionId }, '[M6] Snapshot aus Redis geladen');
       } else {
         // Fallback: PostgreSQL (z.B. nach Server-Neustart wenn Redis leer ist)
         const result = await db.query(
@@ -49,17 +51,23 @@ setPersistence({
           Y.applyUpdate(ydoc, snapshot);
           // Für den nächsten Reconnect in Redis cachen
           await redis.set(`session:${sessionId}:snapshot`, snapshot, 'EX', REDIS_SNAPSHOT_TTL);
-          console.log(`[M6] Snapshot aus PostgreSQL geladen + in Redis gecacht: ${sessionId} ✅`);
+          logger.info({ sessionId }, '[M6] Snapshot aus PostgreSQL geladen + gecacht');
         } else {
-          console.log(`[M6] Kein Snapshot: ${sessionId} → neues Dokument`);
+          logger.info({ sessionId }, '[M6] Kein Snapshot — neues Dokument');
         }
       }
     } catch (err) {
-      console.error(`[M6] Laden Fehler:`, err);
+      logger.error({ err, sessionId }, '[M6] Laden Fehler');
     }
 
     // Debounce: erst 5s (DEBOUNCE_MS) nach der letzten Änderung speichern.
     // Solange jemand tippt, wird der Timer zurückgesetzt → 1 Write statt 1 pro Tastendruck.
+    // PERF: Guard — verhindert mehrfache Listener falls bindState für dieselbe ydoc-Instanz
+    // mehrfach aufgerufen wird (z.B. bei parallelen Verbindungen).
+    const docWithFlag = ydoc as Y.Doc & { _saveListenerRegistered?: boolean };
+    if (docWithFlag._saveListenerRegistered) return;
+    docWithFlag._saveListenerRegistered = true;
+
     ydoc.on('update', () => {
       const existing = saveTimers.get(sessionId);
       if (existing) clearTimeout(existing);
@@ -70,16 +78,20 @@ setPersistence({
           await Promise.all([
             redis.set(`session:${sessionId}:snapshot`, snapshot, 'EX', REDIS_SNAPSHOT_TTL),
             db.query(
-              `UPDATE documents
-               SET content_snapshot = $1,
-                   updated_at       = NOW()
-               WHERE session_id = $2`,
+              // UPSERT statt reinem UPDATE: wenn noch kein documents-Eintrag existiert
+              // (erste Nutzung einer Session), würde ein reines UPDATE 0 Zeilen treffen
+              // und den Snapshot still verlieren. INSERT ON CONFLICT erstellt den Eintrag.
+              `INSERT INTO documents (session_id, content_snapshot, version, updated_at)
+               VALUES ($2, $1, 1, NOW())
+               ON CONFLICT (session_id) DO UPDATE
+                 SET content_snapshot = EXCLUDED.content_snapshot,
+                     updated_at       = NOW()`,
               [snapshot, sessionId]
             ),
           ]);
-          console.log(`[M6] Debounce-Snapshot gespeichert: ${sessionId} ✅`);
+          logger.info({ sessionId }, '[M6] Debounce-Snapshot gespeichert');
         } catch (err) {
-          console.error(`[M6] Debounce-Snapshot Fehler:`, err);
+          logger.error({ err, sessionId }, '[M6] Debounce-Snapshot Fehler');
         } finally {
           saveTimers.delete(sessionId);
         }
@@ -97,17 +109,17 @@ setPersistence({
         redis.set(`session:${sessionId}:snapshot`, snapshot, 'EX', REDIS_SNAPSHOT_TTL),
         db.query(
           `INSERT INTO documents (session_id, content_snapshot, version, updated_at)
-           VALUES ($2, $1, 1, NOW())
+           VALUES ($1, $2, 1, NOW())
            ON CONFLICT (session_id) DO UPDATE
-             SET content_snapshot = $1,
+             SET content_snapshot = $2,
                  version          = documents.version + 1,
                  updated_at       = NOW()`,
-          [snapshot, sessionId]
+          [sessionId, snapshot]
         ),
       ]);
-      console.log(`[M6] Finaler Snapshot gespeichert: ${sessionId} ✅`);
+      logger.info({ sessionId }, '[M6] Finaler Snapshot gespeichert');
     } catch (err) {
-      console.error(`[M6] Speichern Fehler:`, err);
+      logger.error({ err, sessionId }, '[M6] Speichern Fehler');
     }
 
     // M7: Automatische Versionierung beim Disconnect des letzten Nutzers.
@@ -116,15 +128,16 @@ setPersistence({
       const textContent = ydoc.getText('content').toString();
       await createVersion(sessionId, textContent, 'system');
       await pruneAutoVersions(sessionId);
-      console.log(`[M7] Historien-Eintrag erstellt + bereinigt: ${sessionId} ✅`);
+      logger.info({ sessionId }, '[M7] Historien-Eintrag erstellt + bereinigt');
     } catch (err) {
-      console.error(`[M7] Historien-Eintrag Fehler:`, err);
+      logger.error({ err, sessionId }, '[M7] Historien-Eintrag Fehler');
     }
   },
 });
 
 export function setupWebSocketServer(server: Server): void {
-  const wss = new WebSocketServer({ noServer: true });
+  const localWss = new WebSocketServer({ noServer: true });
+  wss = localWss;
 
   // ── M5 Fix — Validierung im upgrade Event ────────────
   server.on('upgrade', async (request, socket, head) => {
@@ -137,7 +150,7 @@ export function setupWebSocketServer(server: Server): void {
     const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
     if (!uuidRegex.test(sessionId)) {
-      console.log(`[WS] Ungültige Session-ID: ${sessionId} → abgelehnt!`);
+      logger.warn({ sessionId }, '[WS] Ungültige Session-ID — abgelehnt');
       socket.destroy();
       return;
     }
@@ -148,7 +161,7 @@ export function setupWebSocketServer(server: Server): void {
         [sessionId]
       );
       if (result.rows.length === 0) {
-        console.log(`[WS] Session nicht gefunden: ${sessionId} → abgelehnt!`);
+        logger.warn({ sessionId }, '[WS] Session nicht gefunden — abgelehnt');
         socket.destroy();
         return;
       }
@@ -178,58 +191,120 @@ export function setupWebSocketServer(server: Server): void {
     // Session-ID einmal extrahiert — für den connection-Handler weitergeben
     (request as typeof request & { sessionId?: string }).sessionId = sessionId;
 
-    wss.handleUpgrade(request, socket, head, (ws) => {
-      wss.emit('connection', ws, request);
+    localWss.handleUpgrade(request, socket, head, (ws) => {
+      localWss.emit('connection', ws, request);
     });
   });
 
-  wss.on('connection', (ws, request) => {
+  localWss.on('connection', (ws, request) => {
     const augmented = request as typeof request & { authUserId?: string; sessionId?: string };
     const sessionId = augmented.sessionId ?? 'unknown';
     const authRequest = request as typeof request & { authUserId?: string };
     const userId = authRequest.authUserId ?? 'dev-user';
 
-    console.log(`[WS] connect | session: ${sessionId} | user: ${userId}`);
+    logger.info({ sessionId, userId }, '[WS] connect');
 
     const isFirstLocalConnection = !sessionConnections.has(sessionId);
     if (isFirstLocalConnection) {
       sessionConnections.set(sessionId, new Set());
       // Erste lokale Verbindung für diese Session: Pub/Sub-Kanal abonnieren
       subscriber.subscribe(`session:${sessionId}:events`)
-        .catch((err) => console.error(`[Pub/Sub] Subscribe Fehler:`, err));
+        .catch((err) => logger.error({ err, sessionId }, '[Pub/Sub] Subscribe Fehler'));
     }
     sessionConnections.get(sessionId)?.add(ws);
 
     redis.sadd(`session:${sessionId}:users`, userId)
-      .then(() => console.log(`[Redis] SADD session:${sessionId}:users ${userId} ✅`))
-      .catch((err) => console.error(`[Redis] SADD Fehler:`, err));
+      .then(() => logger.info({ sessionId, userId }, '[Redis] SADD users'))
+      .catch((err) => logger.error({ err, sessionId }, '[Redis] SADD Fehler'));
 
     setupWSConnection(ws, request, { docName: sessionId, gc: true });
 
     ws.on('close', () => {
-      // Laufenden Debounce-Timer canceln damit kein Write nach Disconnect passiert
-      const pendingTimer = saveTimers.get(sessionId);
-      if (pendingTimer) {
-        clearTimeout(pendingTimer);
-        saveTimers.delete(sessionId);
-      }
-
       sessionConnections.get(sessionId)?.delete(ws);
       if (sessionConnections.get(sessionId)?.size === 0) {
+        // Letzte lokale Verbindung weg: Debounce-Timer canceln (writeState übernimmt den finalen Save).
+        // Nur beim letzten User canceln — solange andere noch tippen, soll der Timer weiterlaufen.
+        const pendingTimer = saveTimers.get(sessionId);
+        if (pendingTimer) {
+          clearTimeout(pendingTimer);
+          saveTimers.delete(sessionId);
+        }
         sessionConnections.delete(sessionId);
-        // Letzte lokale Verbindung weg: Pub/Sub-Kanal abbestellen
+        // Pub/Sub-Kanal abbestellen
         subscriber.unsubscribe(`session:${sessionId}:events`)
-          .catch((err) => console.error(`[Pub/Sub] Unsubscribe Fehler:`, err));
+          .catch((err) => logger.error({ err, sessionId }, '[Pub/Sub] Unsubscribe Fehler'));
       }
-      console.log(`[WS] disconnect | session: ${sessionId} | user: ${userId}`);
+      logger.info({ sessionId, userId }, '[WS] disconnect');
       redis.srem(`session:${sessionId}:users`, userId)
-        .then(() => console.log(`[Redis] SREM session:${sessionId}:users ${userId} ✅`))
-        .catch((err) => console.error(`[Redis] SREM Fehler:`, err));
+        .then(() => logger.info({ sessionId, userId }, '[Redis] SREM users'))
+        .catch((err) => logger.error({ err, sessionId }, '[Redis] SREM Fehler'));
     });
   });
 }
 
 export function broadcastToSession(sessionId: string, data: unknown): void {
   redis.publish(`session:${sessionId}:events`, JSON.stringify(data))
-    .catch((err) => console.error(`[Pub/Sub] Publish Fehler:`, err));
+    .catch((err) => logger.error({ err, sessionId }, '[Pub/Sub] Publish Fehler'));
+}
+
+// Schließt alle offenen WebSocket-Verbindungen und den WebSocket-Server.
+// Muss vor httpServer.close() aufgerufen werden — sonst wartet httpServer.close()
+// ewig auf das Ende der lang-lebigen WS-Verbindungen und der Callback feuert nie.
+export async function closeWebSocketServer(): Promise<void> {
+  if (!wss) return;
+
+  // Laufende Debounce-Timer abbrechen — der finale Snapshot wird unten explizit geschrieben,
+  // damit kein Inhalt verloren geht (Timer würden sonst einfach gecancelt ohne Save).
+  saveTimers.forEach((timer) => clearTimeout(timer));
+  saveTimers.clear();
+
+  // Alle aktiven Sessions persistieren BEVOR die Verbindungen getrennt werden.
+  // Sonst wird der Inhalt nicht gespeichert und geht beim Neustart verloren.
+  const flushPromises: Promise<void>[] = [];
+  for (const [sessionId] of sessionConnections) {
+    const ydoc = yjsDocs.get(sessionId);
+    if (!ydoc) continue;
+
+    flushPromises.push(
+      (async () => {
+        try {
+          const snapshot = Buffer.from(Y.encodeStateAsUpdate(ydoc));
+          await Promise.all([
+            redis.set(`session:${sessionId}:snapshot`, snapshot, 'EX', REDIS_SNAPSHOT_TTL),
+            db.query(
+              // UPSERT: gleicher Fix wie im Debounce-Handler —
+              // beim Server-Shutdown könnte die Session noch keinen documents-Eintrag haben.
+              `INSERT INTO documents (session_id, content_snapshot, version, updated_at)
+               VALUES ($2, $1, 1, NOW())
+               ON CONFLICT (session_id) DO UPDATE
+                 SET content_snapshot = EXCLUDED.content_snapshot,
+                     updated_at       = NOW()`,
+              [snapshot, sessionId]
+            ),
+          ]);
+          logger.info({ sessionId }, '[Shutdown] Snapshot gespeichert');
+        } catch (err) {
+          logger.error({ err, sessionId }, '[Shutdown] Snapshot-Fehler');
+        }
+      })()
+    );
+  }
+
+  if (flushPromises.length > 0) {
+    await Promise.allSettled(flushPromises);
+    logger.info(`[Shutdown] ${flushPromises.length} Session(s) gespeichert`);
+  }
+
+  // Jetzt alle Verbindungen trennen
+  sessionConnections.forEach((clients) => {
+    clients.forEach((ws) => ws.terminate());
+  });
+  sessionConnections.clear();
+
+  return new Promise((resolve) => {
+    wss!.close(() => {
+      logger.info('[Shutdown] WebSocket-Server geschlossen');
+      resolve();
+    });
+  });
 }

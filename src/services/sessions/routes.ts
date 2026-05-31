@@ -2,15 +2,17 @@
 import { Router, Request, Response } from 'express';
 import { db } from '../../config/db';
 import { redis } from '../../config/redis';
+import { logger } from '../../config/logger';
 
 export const sessionRoutes = Router();
 
-// POST /sessions ??? neue Session erstellen
+// POST /sessions — neue Session erstellen
 sessionRoutes.post('/', async (req: Request, res: Response) => {
-    const { name, created_by } = req.body;
+    const { name } = req.body;
+    const created_by = req.user!.id; // Ersteller ist immer der authentifizierte User, nicht ein Body-Wert
 
-    if (!name || !created_by) {
-        res.status(400).json({ error: 'name und created_by sind Pflichtfelder' });
+    if (!name || typeof name !== 'string' || name.trim().length === 0) {
+        res.status(400).json({ error: { message: 'name ist ein Pflichtfeld und muss ein String sein', status: 400 } });
         return;
     }
 
@@ -34,7 +36,7 @@ sessionRoutes.post('/', async (req: Request, res: Response) => {
 
         await client.query('COMMIT');
 
-        console.log(`[Sessions] Neue Session erstellt: ${session.id}`);
+        logger.info({ sessionId: session.id }, '[Sessions] Neue Session erstellt');
         res.status(201).json({
             id: session.id,
             name: session.name,
@@ -43,52 +45,44 @@ sessionRoutes.post('/', async (req: Request, res: Response) => {
         });
     } catch (error) {
         if (client) await client.query('ROLLBACK').catch(() => {});
-        console.error('[Sessions] Fehler beim Erstellen:', error);
-        res.status(500).json({ error: 'Interner Serverfehler' });
+        logger.error({ err: error }, '[Sessions] Fehler beim Erstellen');
+        res.status(500).json({ error: { message: 'Interner Serverfehler', status: 500 } });
     } finally {
         if (client) client.release();
     }
 });
 
-// GET /sessions/:id ??? Session abrufen
+// GET /sessions/:id — Session abrufen
 sessionRoutes.get('/:id', async (req: Request, res: Response) => {
     try {
         const { id } = req.params;
 
-        // Session aus PostgreSQL lesen:
         const sessionResult = await db.query(
-            `SELECT id, name, created_by, created_at 
-       FROM sessions 
-       WHERE id = $1`,
+            `SELECT id, name, created_by, created_at
+             FROM sessions
+             WHERE id = $1`,
             [id]
         );
 
-        // Session nicht gefunden:
         if (sessionResult.rows.length === 0) {
-            res.status(404).json({ error: 'Session nicht gefunden' });
+            res.status(404).json({ error: { message: 'Session nicht gefunden', status: 404 } });
             return;
         }
 
         const session = sessionResult.rows[0];
-
-        // Aktive Nutzer aus Redis lesen:
-        const activeUsers = await redis.smembers(
-            `session:${id}:users`
-        );
-
-        console.log(`[Sessions] Session abgerufen: ${id}`);
+        const activeUsers = await redis.smembers(`session:${id}:users`);
 
         res.status(200).json({
             id: session.id,
             name: session.name,
             created_by: session.created_by,
             created_at: session.created_at,
-            active_users: activeUsers
+            active_users: activeUsers,
         });
 
     } catch (error) {
-        console.error('[Sessions] Fehler beim Abrufen:', error);
-        res.status(500).json({ error: 'Interner Serverfehler' });
+        logger.error({ err: error }, '[Sessions] Fehler beim Abrufen');
+        res.status(500).json({ error: { message: 'Interner Serverfehler', status: 500 } });
     }
 });
 
@@ -96,40 +90,37 @@ sessionRoutes.get('/:id', async (req: Request, res: Response) => {
 // Löscht automatisch via ON DELETE CASCADE: Dokument, Kommentare, Reviews, History
 sessionRoutes.delete('/:id', async (req: Request, res: Response) => {
     const { id } = req.params;
-    const requestingUserId = req.user?.id ?? 'dev-user';
+    const requestingUserId = req.user!.id;
 
     try {
-        // Erst prüfen ob Session existiert und wer sie erstellt hat
-        const sessionResult = await db.query(
-            `SELECT id, created_by FROM sessions WHERE id = $1`,
-            [id]
+        // PERF: Existenz-Check und Berechtigung in einer einzigen DELETE-Query prüfen.
+        // Im Happy-Path (Ersteller löscht eigene Session) nur 1 DB-Roundtrip statt 2.
+        const result = await db.query(
+            `DELETE FROM sessions WHERE id = $1 AND created_by = $2 RETURNING id`,
+            [id, requestingUserId]
         );
 
-        if (sessionResult.rows.length === 0) {
-            res.status(404).json({ error: 'Session nicht gefunden' });
+        if (result.rows.length > 0) {
+            // Erfolgreich gelöscht — Redis bereinigen und fertig
+            await redis.del(
+                `session:${id}:users`,
+                `session:${id}:snapshot`,
+            );
+            logger.info({ sessionId: id }, '[Sessions] Session gelöscht');
+            res.status(204).send();
             return;
         }
 
-        const session = sessionResult.rows[0];
-
-        // Nur der Ersteller darf löschen
-        if (session.created_by !== requestingUserId) {
-            res.status(403).json({ error: 'Nur der Ersteller darf die Session löschen' });
-            return;
+        // 0 Rows gelöscht: entweder nicht gefunden oder keine Berechtigung → unterscheiden
+        const existing = await db.query(`SELECT id FROM sessions WHERE id = $1`, [id]);
+        if (existing.rows.length === 0) {
+            res.status(404).json({ error: { message: 'Session nicht gefunden', status: 404 } });
+        } else {
+            res.status(403).json({ error: { message: 'Nur der Ersteller darf die Session löschen', status: 403 } });
         }
-
-        // Session löschen — ON DELETE CASCADE entfernt alle zugehörigen Daten
-        await db.query(`DELETE FROM sessions WHERE id = $1`, [id]);
-
-        // Redis-Einträge für diese Session bereinigen
-        const keys = await redis.keys(`session:${id}:*`);
-        if (keys.length > 0) await redis.del(...keys);
-
-        console.log(`[Sessions] Session gelöscht: ${id}`);
-        res.status(204).send();
 
     } catch (error) {
-        console.error('[Sessions] Fehler beim Löschen:', error);
-        res.status(500).json({ error: 'Interner Serverfehler' });
+        logger.error({ err: error }, '[Sessions] Fehler beim Löschen');
+        res.status(500).json({ error: { message: 'Interner Serverfehler', status: 500 } });
     }
 });

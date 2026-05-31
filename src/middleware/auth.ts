@@ -20,6 +20,7 @@ export async function validateToken(token: string, serviceUrl: string): Promise<
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token }),
+      signal: AbortSignal.timeout(3000), // max 3s — danach 401 statt ewig hängen
     });
     if (!response.ok) return null;
     return mapToAuthUser(await response.json());
