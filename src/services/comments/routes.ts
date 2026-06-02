@@ -33,7 +33,8 @@ commentRoutes.post('/sessions/:id/comments', async (req: Request, res: Response)
     try {
         const result = await db.query(
             `INSERT INTO comments (session_id, author_id, content, position)
-            VALUES ($1, $2, $3, $4) RETURNING *`,
+            VALUES ($1, $2, $3, $4)
+            RETURNING id, session_id, author_id, content, position, created_at`,
             [id, author_id, content, position ?? null]
         );
 
@@ -59,7 +60,8 @@ commentRoutes.get('/sessions/:id/comments', async (req: Request, res: Response) 
 
     try {
         const result = await db.query(
-            `SELECT * FROM comments WHERE session_id = $1 ORDER BY created_at ASC`, [id]
+            `SELECT id, session_id, author_id, content, position, created_at
+             FROM comments WHERE session_id = $1 ORDER BY created_at ASC`, [id]
         );
         res.json(result.rows);
     } catch (err) {

@@ -30,28 +30,15 @@ export async function addFeedback(
     reviewerId: string,
     feedback: string
 ) {
-    // Schritt 1: Reviewer eintragen und Status auf in_review setzen
-    const step1 = await db.query(
-        `UPDATE reviews
-         SET status = 'in_review',
-             reviewer_id = $1
-         WHERE id = $2
-         RETURNING id`,
-        [reviewerId, reviewId]
-    );
-
-    if (step1.rows.length === 0) {
-        return null;
-    }
-
-    // Schritt 2: Feedback speichern und auf abgeschlossen setzen
     const result = await db.query(
         `UPDATE reviews
-         SET feedback = $1,
-             status = 'abgeschlossen'
-         WHERE id = $2
+         SET status      = 'abgeschlossen',
+             reviewer_id = $1,
+             feedback    = $2
+         WHERE id = $3
+           AND status != 'abgeschlossen'
          RETURNING id, session_id, requester_id, reviewer_id, status, feedback, created_at`,
-        [feedback.trim(), reviewId]
+        [reviewerId, feedback.trim(), reviewId]
     );
 
     return result.rows[0] ?? null;

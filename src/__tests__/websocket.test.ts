@@ -12,6 +12,7 @@ const SESSION_1 = '11111111-1111-1111-1111-111111111111';
 const SESSION_2 = '22222222-2222-2222-2222-222222222222';
 const SESSION_3 = '44444444-4444-4444-4444-444444444444';
 const SESSION_SHARED = '33333333-3333-3333-3333-333333333333';
+const SESSION_5USERS = '55555555-5555-5555-5555-555555555555';
 
 // DB mocken — M6 prüft ob die Session in der DB existiert.
 jest.mock('../config/db', () => ({
@@ -94,6 +95,16 @@ describe('M5 — WebSocket Server', () => {
     ws.on('error', finish);
   });
 
+  // M4 UUID-Format-Validierung: /sync/<nicht-uuid> muss abgelehnt werden, auch wenn der Pfad stimmt.
+  // Verhindert dass beliebige Strings als Session-ID durchkommen.
+  it('lehnt Verbindungen auf /sync/ mit ungültigem UUID-Format ab', (done) => {
+    const ws = new WebSocket(`ws://localhost:${port}/sync/not-a-uuid`);
+    let finished = false;
+    const finish = () => { if (!finished) { finished = true; done(); } };
+    ws.on('close', finish);
+    ws.on('error', finish);
+  });
+
   // M5 Teil B: Beim Verbindungsaufbau muss der Nutzer in Redis eingetragen werden (SADD).
   // Damit ist er in der aktiven Nutzerliste sichtbar (GET /api/sessions/:id → active_users).
   it('schreibt Nutzer bei Connect in Redis (SADD)', (done) => {
@@ -150,6 +161,36 @@ describe('M5 — WebSocket Server', () => {
       }, 50);
     });
     ws.on('error', done);
+  });
+
+  // M13 Abnahmekriterium: 5 simultane Nutzer müssen gleichzeitig verbunden sein können.
+  // Prüft dass alle 5 Verbindungen offen sind und jede separat in Redis eingetragen wird.
+  it('hält 5 simultane WebSocket-Verbindungen und trägt alle in Redis ein', (done) => {
+    const sockets: WebSocket[] = [];
+    let openCount = 0;
+
+    const onAllOpen = () => {
+      setTimeout(() => {
+        // Jeder Client muss genau einmal per SADD registriert worden sein.
+        expect(redis.sadd as jest.Mock).toHaveBeenCalledTimes(5);
+        expect(redis.sadd as jest.Mock).toHaveBeenCalledWith(
+          `session:${SESSION_5USERS}:users`,
+          expect.any(String)
+        );
+        sockets.forEach((ws) => ws.close());
+        done();
+      }, 50);
+    };
+
+    for (let i = 0; i < 5; i++) {
+      const ws = new WebSocket(`ws://localhost:${port}/sync/${SESSION_5USERS}`);
+      sockets.push(ws);
+      ws.on('open', () => {
+        openCount++;
+        if (openCount === 5) onAllOpen();
+      });
+      ws.on('error', done);
+    }
   });
 
 });

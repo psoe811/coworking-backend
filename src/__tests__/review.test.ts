@@ -94,8 +94,7 @@ describe('M9 — Peer Review Workflow', () => {
             };
 
             (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [{ id: 'review-123' }] }) // Schritt 1: → in_review
-                .mockResolvedValueOnce({ rows: [updatedReview] });        // Schritt 2: → abgeschlossen
+                .mockResolvedValueOnce({ rows: [updatedReview] }); // Atomarer UPDATE → abgeschlossen
 
             const res = await request(app)
                 .post('/api/reviews/review-123/feedback')
@@ -194,8 +193,7 @@ describe('M9 — Peer Review Workflow', () => {
                 feedback: 'Alles korrekt',
             };
             (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [{ id: 'review-123' }] })
-                .mockResolvedValueOnce({ rows: [completed] });
+                .mockResolvedValueOnce({ rows: [completed] }); // Atomarer UPDATE → abgeschlossen
 
             const res = await request(app)
                 .post('/api/reviews/review-123/feedback')
@@ -209,8 +207,7 @@ describe('M9 — Peer Review Workflow', () => {
         it('Feedback mit führenden und nachgestellten Leerzeichen wird angenommen (wird getrimmt)', async () => {
             const completed = { ...FAKE_REVIEW, status: 'abgeschlossen', reviewer_id: 'user-2', feedback: 'Sieht gut aus' };
             (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [{ id: 'review-123' }] })
-                .mockResolvedValueOnce({ rows: [completed] });
+                .mockResolvedValueOnce({ rows: [completed] }); // Atomarer UPDATE
 
             const res = await request(app)
                 .post('/api/reviews/review-123/feedback')
@@ -227,17 +224,13 @@ describe('M9 — Peer Review Workflow', () => {
             expect(res.status).toBe(400);
         });
 
-        // Abnahmekriterium M9 #3: vollständiger Drei-Stufen-Workflow.
-        // HINWEIS: Erfordert Update in review.service.ts — addFeedback muss zwei DB-Queries ausführen:
-        //   1) UPDATE reviews SET status = 'in_review', reviewer_id = $1 WHERE id = $2
-        //   2) UPDATE reviews SET feedback = $1, status = 'abgeschlossen' WHERE id = $2
-        it('durchläuft intern den Status in_review bevor abgeschlossen gesetzt wird', async () => {
-            const inReview  = { ...FAKE_REVIEW, status: 'in_review',     reviewer_id: 'user-2' };
+        // Abnahmekriterium M9 #3: Übergang direkt auf abgeschlossen via atomarem UPDATE.
+        // Reviewer-ID, Feedback und Status werden in einer einzigen Query gesetzt.
+        it('setzt Status, reviewer_id und feedback in einem atomaren Query direkt auf "abgeschlossen"', async () => {
             const completed = { ...FAKE_REVIEW, status: 'abgeschlossen', reviewer_id: 'user-2', feedback: 'LGTM' };
 
             (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [inReview] })   // Schritt 1: → in_review
-                .mockResolvedValueOnce({ rows: [completed] }); // Schritt 2: → abgeschlossen
+                .mockResolvedValueOnce({ rows: [completed] }); // Ein atomarer UPDATE → abgeschlossen
 
             const res = await request(app)
                 .post('/api/reviews/review-123/feedback')
@@ -246,12 +239,12 @@ describe('M9 — Peer Review Workflow', () => {
             expect(res.status).toBe(200);
             expect(res.body.status).toBe('abgeschlossen');
 
-            // Zwei DB-Queries müssen ausgeführt worden sein.
-            expect(db.query).toHaveBeenCalledTimes(2);
+            // Genau ein DB-Query (atomarer Übergang, kein 2-Schritt-Prozess).
+            expect(db.query).toHaveBeenCalledTimes(1);
 
-            // Der erste Query muss den in_review-Status setzen.
-            const firstSql = (db.query as jest.Mock).mock.calls[0][0] as string;
-            expect(firstSql).toContain('in_review');
+            // Der Query muss direkt auf abgeschlossen setzen.
+            const sql = (db.query as jest.Mock).mock.calls[0][0] as string;
+            expect(sql).toContain('abgeschlossen');
         });
     });
 
@@ -268,8 +261,7 @@ describe('M9 — Peer Review Workflow', () => {
                 feedback: 'LGTM',
             };
             (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [{ id: 'review-123' }] })
-                .mockResolvedValueOnce({ rows: [completed] });
+                .mockResolvedValueOnce({ rows: [completed] }); // Atomarer UPDATE → abgeschlossen
 
             await request(app)
                 .post('/api/reviews/review-123/feedback')
