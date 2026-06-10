@@ -27,6 +27,14 @@ jest.mock('../services/websocket/controller', () => ({
   broadcastToSession: jest.fn(),
 }));
 
+// M17: Notification-Service mocken — die Wiring-Aufrufe der Route sollen hier KEINE
+// zusätzlichen db.query-Aufrufe auslösen (sonst verrutscht die mockResolvedValueOnce-Queue).
+jest.mock('../services/notifications/notification.service', () => ({
+  notifyNewComment: jest.fn(),
+  notifyCommentReply: jest.fn(),
+  notifyMentions: jest.fn(),
+}));
+
 import { broadcastToSession } from '../services/websocket/controller';
 
 // Wiederverwendbarer Fake-Kommentar — entspricht dem was die DB zurückgeben würde.
@@ -231,6 +239,134 @@ describe('M8 — Kommentar-Service (REST)', () => {
         .send({ content: 'Test', position: { line: 1 } });
 
       expect(res.status).toBe(400);
+    });
+  });
+
+  // ── M18 — Threads (Antworten) ────────────────────────────────────────────────
+  describe('POST /api/sessions/:id/comments — Threads (M18)', () => {
+    const PARENT_ID = '11111111-1111-4111-8111-111111111111'; // gültige UUID — wird von der parent_id-Validierung verlangt
+    const ROOT_PARENT = { session_id: 'session-uuid-456', parent_id: null };
+    const FAKE_REPLY = { ...FAKE_COMMENT, id: 'reply-uuid-1', content: 'Antwort', parent_id: PARENT_ID };
+
+    it('erstellt eine Antwort (parent_id) und löst comment.replied aus', async () => {
+      (db.query as jest.Mock)
+        .mockResolvedValueOnce({ rows: [ROOT_PARENT] })   // parent-Existenzprüfung
+        .mockResolvedValueOnce({ rows: [FAKE_REPLY] });    // INSERT
+
+      const res = await request(app)
+        .post('/api/sessions/session-uuid-456/comments')
+        .send({ content: 'Antwort', parent_id: PARENT_ID });
+
+      expect(res.status).toBe(201);
+      expect(res.body.parent_id).toBe(PARENT_ID);
+      expect(broadcastToSession).toHaveBeenCalledWith(
+        'session-uuid-456',
+        expect.objectContaining({ type: 'comment.replied' })
+      );
+    });
+
+    it('lehnt eine Antwort auf einen nicht existierenden Kommentar ab (400, kein Broadcast)', async () => {
+      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [] });
+
+      const res = await request(app)
+        .post('/api/sessions/session-uuid-456/comments')
+        .send({ content: 'x', parent_id: PARENT_ID });
+
+      expect(res.status).toBe(400);
+      expect(broadcastToSession).not.toHaveBeenCalled();
+    });
+
+    it('lehnt eine Antwort auf eine Antwort ab — nur eine Ebene (400)', async () => {
+      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [{ session_id: 'session-uuid-456', parent_id: 'ein-root' }] });
+
+      const res = await request(app)
+        .post('/api/sessions/session-uuid-456/comments')
+        .send({ content: 'x', parent_id: PARENT_ID });
+
+      expect(res.status).toBe(400);
+    });
+
+    it('lehnt parent_id aus einer anderen Session ab (400)', async () => {
+      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [{ session_id: 'andere-session', parent_id: null }] });
+
+      const res = await request(app)
+        .post('/api/sessions/session-uuid-456/comments')
+        .send({ content: 'x', parent_id: PARENT_ID });
+
+      expect(res.status).toBe(400);
+    });
+
+    it('lehnt eine ungültige parent_id-UUID ab (400, ohne DB-Zugriff)', async () => {
+      const res = await request(app)
+        .post('/api/sessions/session-uuid-456/comments')
+        .send({ content: 'x', parent_id: 'kein-uuid' });
+
+      expect(res.status).toBe(400);
+      expect(db.query).not.toHaveBeenCalled();
+    });
+  });
+
+  // ── M18 — Auflösen / Wiederöffnen ────────────────────────────────────────────
+  describe('PATCH /api/comments/:id/resolve & /reopen (M18)', () => {
+    const OPEN = { ...FAKE_COMMENT, parent_id: null, resolved_at: null, resolved_by: null };
+    const RESOLVED = { ...OPEN, resolved_at: '2026-05-15T11:00:00.000Z', resolved_by: 'dev-user' };
+
+    it('markiert einen Kommentar als erledigt (comment.resolved)', async () => {
+      (db.query as jest.Mock)
+        .mockResolvedValueOnce({ rows: [OPEN] })       // SELECT existing
+        .mockResolvedValueOnce({ rows: [RESOLVED] });  // UPDATE
+
+      const res = await request(app).patch('/api/comments/comment-uuid-123/resolve');
+
+      expect(res.status).toBe(200);
+      expect(res.body.resolved_at).not.toBeNull();
+      expect(broadcastToSession).toHaveBeenCalledWith(
+        'session-uuid-456',
+        expect.objectContaining({ type: 'comment.resolved' })
+      );
+    });
+
+    it('ist idempotent wenn schon aufgelöst (200, kein Broadcast)', async () => {
+      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [RESOLVED] });
+
+      const res = await request(app).patch('/api/comments/comment-uuid-123/resolve');
+
+      expect(res.status).toBe(200);
+      expect(broadcastToSession).not.toHaveBeenCalled();
+    });
+
+    it('gibt 404 zurück wenn der Kommentar nicht existiert', async () => {
+      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [] });
+
+      const res = await request(app).patch('/api/comments/fehlt/resolve');
+
+      expect(res.status).toBe(404);
+    });
+
+    it('öffnet einen aufgelösten Kommentar wieder (comment.reopened)', async () => {
+      (db.query as jest.Mock)
+        .mockResolvedValueOnce({ rows: [RESOLVED] })   // SELECT existing
+        .mockResolvedValueOnce({ rows: [OPEN] });      // UPDATE
+
+      const res = await request(app).patch('/api/comments/comment-uuid-123/reopen');
+
+      expect(res.status).toBe(200);
+      expect(res.body.resolved_at).toBeNull();
+      expect(broadcastToSession).toHaveBeenCalledWith(
+        'session-uuid-456',
+        expect.objectContaining({ type: 'comment.reopened' })
+      );
+    });
+  });
+
+  // ── M18 — resolved-Filter ────────────────────────────────────────────────────
+  describe('GET /api/sessions/:id/comments — resolved-Filter (M18)', () => {
+    it('filtert aufgelöste Kommentare wenn ?resolved=false', async () => {
+      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [] });
+
+      await request(app).get('/api/sessions/session-uuid-456/comments?resolved=false');
+
+      expect((db.query as jest.Mock).mock.calls[0][0]).toEqual(expect.stringContaining('resolved_at IS NULL'));
     });
   });
 

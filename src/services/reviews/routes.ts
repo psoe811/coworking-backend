@@ -1,6 +1,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { addFeedback, claimReview, createReview, getReview } from './review.service';
 import { broadcastToSession } from '../websocket/controller';
+import { notifyReviewClaimed, notifyReviewCreated, notifyReviewFeedback } from '../notifications/notification.service';
 
 export const reviewRoutes = Router();
 
@@ -27,6 +28,7 @@ reviewRoutes.post('/reviews', async (req: Request, res: Response, next: NextFunc
         const resolvedVersionId = (versionId && versionId !== '') ? versionId : undefined;
         const review = await createReview(sessionId, requesterId, resolvedVersionId);
         broadcastToSession(sessionId, { type: 'review.created', payload: review });
+        void notifyReviewCreated(review);
         res.status(201).json(review);
     } catch (err) {
         // PostgreSQL FK-Violation (23503): Session existiert nicht
@@ -57,6 +59,7 @@ reviewRoutes.post('/reviews/:id/feedback', async (req: Request, res: Response, n
         }
 
         broadcastToSession(review.session_id, { type: 'review.feedback_added', payload: review });
+        void notifyReviewFeedback(review);
         res.json(review);
     } catch (err) {
         next(err);
@@ -78,6 +81,7 @@ reviewRoutes.post('/reviews/:id/claim', async (req: Request, res: Response, next
         }
 
         broadcastToSession(review.session_id, { type: 'review.claimed', payload: review });
+        void notifyReviewClaimed(review);
         res.json(review);
     } catch (err) {
         next(err);

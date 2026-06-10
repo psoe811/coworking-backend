@@ -179,4 +179,44 @@ describe('M12 — Auth-Middleware', () => {
     });
   });
 
+  describe('Adapter — Härtung (M12-Vorbereitung)', () => {
+    beforeEach(() => {
+      process.env.AUTH_SERVICE_URL = 'http://projekt1/auth/validate';
+    });
+
+    it('löst einen verschachtelten Nutzer ({ user: {...} }) auf', async () => {
+      mockFetchOk({ user: { sub: 'u-nested', displayName: 'Nested User' } });
+      const req = makeReq({ authorization: 'Bearer x' });
+      await authMiddleware(req, makeRes(), jest.fn() as NextFunction);
+      expect(req.user).toEqual({ id: 'u-nested', name: 'Nested User' });
+    });
+
+    it('lehnt ab (401) wenn die Antwort valid:false meldet (trotz HTTP 200)', async () => {
+      mockFetchOk({ valid: false, userId: 'egal' });
+      const res  = makeRes();
+      const next = jest.fn() as NextFunction;
+      await authMiddleware(makeReq({ authorization: 'Bearer x' }), res, next);
+      expect(res.status).toHaveBeenCalledWith(401);
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it('lehnt ab (401) wenn keine Identität auflösbar ist (leere Antwort)', async () => {
+      mockFetchOk({});
+      const res  = makeRes();
+      const next = jest.fn() as NextFunction;
+      await authMiddleware(makeReq({ authorization: 'Bearer x' }), res, next);
+      expect(res.status).toHaveBeenCalledWith(401);
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it('respektiert AUTH_FIELD_ID / AUTH_FIELD_NAME als Feldnamen-Override', async () => {
+      process.env.AUTH_FIELD_ID = 'uuid';
+      process.env.AUTH_FIELD_NAME = 'fullName';
+      mockFetchOk({ uuid: 'u-override', fullName: 'Override Name' });
+      const req = makeReq({ authorization: 'Bearer x' });
+      await authMiddleware(req, makeRes(), jest.fn() as NextFunction);
+      expect(req.user).toEqual({ id: 'u-override', name: 'Override Name' });
+    });
+  });
+
 });

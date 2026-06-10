@@ -14,6 +14,7 @@ import { sessionRoutes } from './services/sessions/routes';
 import { historyRoutes } from './services/history/routes';
 import { commentRoutes } from './services/comments/routes';
 import { reviewRoutes } from './services/reviews/routes';
+import { notificationRoutes } from './services/notifications/routes';
 import { authMiddleware } from './middleware/auth';
 import { errorHandler } from './middleware/errorHandler';
 
@@ -78,6 +79,7 @@ app.use('/api/sessions', sessionRoutes);
 app.use('/api', historyRoutes);
 app.use('/api', commentRoutes);
 app.use('/api', reviewRoutes);
+app.use('/api', notificationRoutes);
 
 // ── Fehlerbehandlung ──────────────────────────────────────────────────────────
 

@@ -2,14 +2,35 @@ import { Request, Response, NextFunction } from 'express';
 import { AuthUser } from '../types/auth';
 
 // ── Adapter ──────────────────────────────────────────────────────────────────
-// Einzige Stelle die angepasst werden muss sobald Projekt 1 ihr Response-Format nennt.
-// Alle gängigen Feldnamen sind als Alternativen hinterlegt (??-Kette).
-function mapToAuthUser(raw: unknown): AuthUser {
-  const r = raw as Record<string, unknown>;
-  return {
-    id:   String(r.userId   ?? r.sub         ?? r.id       ?? 'unknown'),
-    name: String(r.name     ?? r.displayName ?? r.username ?? 'Unbekannt'),
-  };
+// Einzige Stelle die angepasst werden muss, sobald Projekt 1 ihr Response-Format nennt.
+// Gehärtet gegen die häufigsten Abweichungen:
+//   • verschachteltes Nutzerobjekt ({ user: {...} } / { data: {...} } / { principal: {...} })
+//   • „ungültig trotz HTTP 200"-Signal ({ valid:false } / { active:false }, z.B. RFC-7662-Introspection)
+//   • abweichende Feldnamen — optional per Env AUTH_FIELD_ID / AUTH_FIELD_NAME überschreibbar
+function firstString(obj: Record<string, unknown>, candidates: (string | undefined)[]): string | undefined {
+  for (const key of candidates) {
+    if (!key) continue;
+    const value = obj[key];
+    if (value !== undefined && value !== null && String(value).length > 0) return String(value);
+  }
+  return undefined;
+}
+
+function mapToAuthUser(raw: unknown): AuthUser | null {
+  if (!raw || typeof raw !== 'object') return null;
+  let r = raw as Record<string, unknown>;
+
+  // Manche Dienste verschachteln den Nutzer eine Ebene tiefer — flach ziehen (äußere Felder haben Vorrang).
+  const nested = (r.user ?? r.data ?? r.principal) as Record<string, unknown> | undefined;
+  if (nested && typeof nested === 'object') r = { ...nested, ...r };
+
+  // Explizites Ungültig-Signal trotz HTTP 200.
+  if (r.valid === false || r.active === false) return null;
+
+  const id = firstString(r, [process.env.AUTH_FIELD_ID, 'userId', 'sub', 'id', 'uid', 'user_id']);
+  if (!id) return null; // ohne auflösbare Identität gilt der Token als ungültig
+  const name = firstString(r, [process.env.AUTH_FIELD_NAME, 'name', 'displayName', 'username', 'preferred_username']) ?? 'Unbekannt';
+  return { id, name };
 }
 
 // Validiert einen Token gegen AUTH_SERVICE_URL.
@@ -18,12 +39,18 @@ export async function validateToken(token: string, serviceUrl: string): Promise<
   try {
     const response = await fetch(serviceUrl, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        // Token zusätzlich als Bearer mitsenden — viele Introspection-/Validierungs-Endpoints
+        // erwarten ihn im Authorization-Header statt (oder zusätzlich zu) im Body.
+        Authorization: `Bearer ${token}`,
+      },
       body: JSON.stringify({ token }),
       signal: AbortSignal.timeout(3000), // max 3s — danach 401 statt ewig hängen
     });
     if (!response.ok) return null;
-    return mapToAuthUser(await response.json());
+    const data = await response.json().catch(() => null); // tolerant gegen nicht-JSON-Antworten
+    return mapToAuthUser(data);
   } catch {
     return null;
   }

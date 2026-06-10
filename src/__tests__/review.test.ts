@@ -14,6 +14,13 @@ jest.mock('../services/websocket/controller', () => ({
     broadcastToSession: jest.fn(),
 }));
 
+// M17: Notification-Service mocken — Wiring-Aufrufe der Routen sollen hier keine DB-Queries auslösen.
+jest.mock('../services/notifications/notification.service', () => ({
+    notifyReviewCreated: jest.fn(),
+    notifyReviewClaimed: jest.fn(),
+    notifyReviewFeedback: jest.fn(),
+}));
+
 const SESSION_UUID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 
 const FAKE_REVIEW = {
