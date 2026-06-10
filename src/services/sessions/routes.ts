@@ -124,3 +124,42 @@ sessionRoutes.delete('/:id', async (req: Request, res: Response) => {
         res.status(500).json({ error: { message: 'Interner Serverfehler', status: 500 } });
     }
 });
+
+// GET /api/sessions/:id/reviews
+sessionRoutes.get('/:id/reviews', async (req: Request, res: Response) => {
+  const { id } = req.params;
+  try {
+    const result = await db.query(
+      `SELECT id, session_id, requester_id, reviewer_id, 
+              status, feedback, created_at
+       FROM reviews 
+       WHERE session_id = $1 
+       ORDER BY created_at DESC`,
+      [id]
+    );
+
+    const reviews = await Promise.all(
+      result.rows.map(async (review: any) => {
+        const comments = await db.query(
+          `SELECT id, author_id, content, position, 
+                  review_id, created_at, resolved_at
+           FROM comments 
+           WHERE review_id = $1 
+           ORDER BY created_at ASC`,
+          [review.id]
+        );
+        return {
+          ...review,
+          comments: comments.rows,
+          open_comments: comments.rows.filter((c: any) => !c.resolved_at).length,
+          resolved_comments: comments.rows.filter((c: any) => c.resolved_at).length,
+        };
+      })
+    );
+
+    res.json(reviews);
+  } catch (err) {
+    logger.error({ err }, '[Sessions] Reviews laden Fehler');
+    res.status(500).json({ error: { message: 'Reviews konnten nicht geladen werden', status: 500 } });
+  }
+});
