@@ -9,27 +9,28 @@ import { notifyCommentReply, notifyMentions, notifyNewComment } from '../notific
 
 export const commentRoutes = Router();
 
-// Gemeinsame Spaltenliste — hält SELECT und RETURNING konsistent (inkl. der M18-Felder).
+// Gemeinsame Spaltenliste — hält SELECT und RETURNING konsistent (inkl. der M18-Felder und review_id).
 const COMMENT_COLS =
-    'id, session_id, author_id, content, position, parent_id, resolved_at, resolved_by, created_at';
+    'id, session_id, author_id, content, position, parent_id, review_id, resolved_at, resolved_by, created_at';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 
 /**
  * @route   POST /api/sessions/:id/comments
- * @desc    Kommentar anlegen — optional als Antwort (parent_id) auf einen Wurzelkommentar (Thread)
+ * @desc    Kommentar anlegen — optional als Antwort (parent_id) auf einen Wurzelkommentar (Thread) oder Review
  * @param   {string} id - Session-ID (URL-Parameter)
  * @body    {string} content - Inhalt des Kommentars
  * @body    {object} [position] - Position im Dokument { line, character }
  * @body    {string} [parent_id] - UUID eines Wurzelkommentars derselben Session → Antwort
+ * @body    {string} [review_id] - UUID eines Reviews
  * @returns {201} Neu angelegter Kommentar
- * @returns {400} content/position/parent_id ungültig
+ * @returns {400} content/position/parent_id/review_id ungültig
  * @returns {404} Session nicht gefunden (FK-Violation)
  * @returns {500} Datenbankfehler
  */
 commentRoutes.post('/sessions/:id/comments', async (req: Request, res: Response) => {
     const { id } = req.params;
-    const { content, position, parent_id } = req.body;
+    const { content, position, parent_id, review_id } = req.body;
     const author_id = req.user!.id;
 
     if (!content || typeof content !== 'string' || content.trim().length === 0) {
@@ -57,6 +58,22 @@ commentRoutes.post('/sessions/:id/comments', async (req: Request, res: Response)
         return;
     }
 
+    // review_id validieren:
+    if (review_id) {
+        if (typeof review_id !== 'string' || !UUID_RE.test(review_id)) {
+            res.status(400).json({ error: { message: 'review_id muss eine gültige UUID sein', status: 400 } });
+            return;
+        }
+        const r = await db.query(
+            'SELECT session_id FROM reviews WHERE id = $1',
+            [review_id]
+        );
+        if (r.rows.length === 0 || r.rows[0].session_id !== id) {
+            res.status(400).json({ error: { message: 'review_id ungültig oder gehört zu einer anderen Session', status: 400 } });
+            return;
+        }
+    }
+
     try {
         // Antwort: Wurzelkommentar muss existieren, zur selben Session gehören und selbst Wurzel sein (eine Ebene).
         if (parent_id) {
@@ -78,10 +95,10 @@ commentRoutes.post('/sessions/:id/comments', async (req: Request, res: Response)
         }
 
         const result = await db.query(
-            `INSERT INTO comments (session_id, author_id, content, position, parent_id)
-            VALUES ($1, $2, $3, $4, $5)
+            `INSERT INTO comments (session_id, author_id, content, position, parent_id, review_id)
+            VALUES ($1, $2, $3, $4, $5, $6)
             RETURNING ${COMMENT_COLS}`,
-            [id, author_id, content, position ?? null, parent_id ?? null]
+            [id, author_id, content, position ?? null, parent_id ?? null, review_id ?? null]
         );
 
         const newComment = result.rows[0];
@@ -214,7 +231,7 @@ commentRoutes.patch('/comments/:id/reopen', async (req: Request, res: Response) 
 /**
  * @route   DELETE /api/comments/:id
  * @desc    Einzelnen Kommentar löschen. Nur der Autor des Kommentars darf ihn löschen.
- *          ON DELETE CASCADE entfernt auch dessen Antworten.
+ * ON DELETE CASCADE entfernt auch dessen Antworten.
  * @param   {string} id - Kommentar-ID (URL-Parameter)
  * @returns {204} Erfolgreich gelöscht, kein Inhalt
  * @returns {403} Anfragender User ist nicht der Autor
