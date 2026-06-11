@@ -62,5 +62,19 @@ export async function getReview(reviewId: string) {
         [reviewId]
     );
 
-    return result.rows[0] ?? null;
+    const review = result.rows[0] ?? null;
+    if (!review) return null;
+
+    const comments = await db.query(
+        `SELECT id, session_id, author_id, content, position, review_id, resolved_at, created_at
+         FROM comments WHERE review_id = $1 ORDER BY created_at ASC`,
+        [reviewId]
+    );
+
+    return {
+        ...review,
+        comments: comments.rows,
+        open_comments: comments.rows.filter((c: any) => !c.resolved_at).length,
+        resolved_comments: comments.rows.filter((c: any) => c.resolved_at).length,
+    };
 }
