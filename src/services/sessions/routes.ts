@@ -139,7 +139,7 @@ sessionRoutes.get('/:id/reviews', async (req: Request, res: Response) => {
     );
 
     const reviews = await Promise.all(
-      result.rows.map(async (review: any) => {
+      result.rows.map(async (review: Record<string, unknown>) => {
         const comments = await db.query(
           `SELECT id, author_id, content, position, 
                   review_id, created_at, resolved_at
@@ -151,8 +151,8 @@ sessionRoutes.get('/:id/reviews', async (req: Request, res: Response) => {
         return {
           ...review,
           comments: comments.rows,
-          open_comments: comments.rows.filter((c: any) => !c.resolved_at).length,
-          resolved_comments: comments.rows.filter((c: any) => c.resolved_at).length,
+          open_comments: comments.rows.filter((c: { resolved_at: string | null }) => !c.resolved_at).length,
+          resolved_comments: comments.rows.filter((c: { resolved_at: string | null }) => c.resolved_at).length,
         };
       })
     );

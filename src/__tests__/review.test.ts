@@ -139,9 +139,9 @@ describe('M9 — Peer Review Workflow', () => {
 
     describe('GET /api/reviews/:id', () => {
         it('gibt eine Review zurück', async () => {
-            (db.query as jest.Mock).mockResolvedValueOnce({
-                rows: [FAKE_REVIEW],
-            });
+            (db.query as jest.Mock)
+                .mockResolvedValueOnce({ rows: [FAKE_REVIEW] }) // Review
+                .mockResolvedValueOnce({ rows: [] });           // M23: zugehörige Kommentare
 
             const res = await request(app).get('/api/reviews/review-123');
 
@@ -163,7 +163,9 @@ describe('M9 — Peer Review Workflow', () => {
         // GET muss den Zwischenstatus in_review korrekt zurückgeben.
         it('gibt Status in_review zurück wenn der Reviewer bereits begonnen hat', async () => {
             const inReviewEntry = { ...FAKE_REVIEW, status: 'in_review', reviewer_id: 'user-2' };
-            (db.query as jest.Mock).mockResolvedValueOnce({ rows: [inReviewEntry] });
+            (db.query as jest.Mock)
+                .mockResolvedValueOnce({ rows: [inReviewEntry] }) // Review
+                .mockResolvedValueOnce({ rows: [] });             // M23: zugehörige Kommentare
 
             const res = await request(app).get('/api/reviews/review-123');
 
@@ -350,9 +352,9 @@ describe('M9 — Peer Review Workflow', () => {
         });
 
         it('GET gibt version_id zurück wenn die Review an eine Version gebunden ist', async () => {
-            (db.query as jest.Mock).mockResolvedValueOnce({
-                rows: [{ ...FAKE_REVIEW, version_id: '11111111-2222-3333-4444-555555555555' }],
-            });
+            (db.query as jest.Mock)
+                .mockResolvedValueOnce({ rows: [{ ...FAKE_REVIEW, version_id: '11111111-2222-3333-4444-555555555555' }] }) // Review
+                .mockResolvedValueOnce({ rows: [] });                                                                       // M23: zugehörige Kommentare
 
             const res = await request(app).get('/api/reviews/review-123');
 

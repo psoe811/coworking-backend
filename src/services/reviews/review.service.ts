@@ -74,7 +74,7 @@ export async function getReview(reviewId: string) {
     return {
         ...review,
         comments: comments.rows,
-        open_comments: comments.rows.filter((c: any) => !c.resolved_at).length,
-        resolved_comments: comments.rows.filter((c: any) => c.resolved_at).length,
+        open_comments: comments.rows.filter((c: { resolved_at: string | null }) => !c.resolved_at).length,
+        resolved_comments: comments.rows.filter((c: { resolved_at: string | null }) => c.resolved_at).length,
     };
 }

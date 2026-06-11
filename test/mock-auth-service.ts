@@ -13,19 +13,24 @@
  *     → 200 { "userId": "...", "name": "..." }   bei gültigem Token
  *     → 401                                       bei fehlendem/ungültigem Token
  *
- * Test-Tokens:
- *   "alice" | "bob" | "carol"          → feste Demo-Nutzer (zum Testen gerichteter Reviews/Benachrichtigungen)
- *   jeder andere nicht-leere Token      → eigener Nutzer  { id: "u-<token>", name: "<token>" }
- *   "" (leer) | "invalid" | "expired"   → 401 (zum Testen der Ablehnung)
+ * Feste Test-Nutzer (Token → Nutzer):
+ *   alice → u-alice (Alice Albrecht) | bob → u-bob (Bob Bauer) | carol → u-carol (Carol Conrad)
+ *   dave  → u-dave  (Dave Dietrich)  | erin → u-erin (Erin Engel)
+ *   jeder andere nicht-leere Token → eigener Nutzer { id: "u-<token>", name: "<token>" }
+ *   "" (leer) | "invalid" | "expired" → 401 (zum Testen der Ablehnung)
  */
 import { createServer } from 'http';
 
 const PORT = Number(process.env.MOCK_AUTH_PORT ?? 4000);
 
+// 5 feste Testnutzer — bewusst unterscheidbare IDs + Anzeigenamen, um gerichtete Funktionen
+// (Benachrichtigungen, @-Erwähnungen, Review-Anfrager/Reviewer, Ownership) durchzuspielen.
 const KNOWN: Record<string, { userId: string; name: string }> = {
-  alice: { userId: 'u-alice', name: 'Alice Test' },
-  bob: { userId: 'u-bob', name: 'Bob Test' },
-  carol: { userId: 'u-carol', name: 'Carol Test' },
+  alice: { userId: 'u-alice', name: 'Alice Albrecht' },
+  bob:   { userId: 'u-bob',   name: 'Bob Bauer' },
+  carol: { userId: 'u-carol', name: 'Carol Conrad' },
+  dave:  { userId: 'u-dave',  name: 'Dave Dietrich' },
+  erin:  { userId: 'u-erin',  name: 'Erin Engel' },
 };
 const INVALID = new Set(['', 'invalid', 'expired']);
 
@@ -64,5 +69,5 @@ const server = createServer((req, res) => {
 server.listen(PORT, () => {
   console.log(`[mock-auth] läuft auf http://localhost:${PORT}`);
   console.log(`[mock-auth] → in .env setzen: AUTH_SERVICE_URL=http://localhost:${PORT}/validate`);
-  console.log('[mock-auth] Test-Tokens: alice | bob | carol | <beliebig> | (leer|invalid|expired → 401)');
+  console.log('[mock-auth] Test-Nutzer: alice · bob · carol · dave · erin  (+ beliebiger Token = eigener Nutzer; leer|invalid|expired → 401)');
 });
