@@ -308,3 +308,11 @@ export async function closeWebSocketServer(): Promise<void> {
     });
   });
 }
+
+export const getActiveSessionCount = (): number => sessionConnections.size;
+
+export const getActiveWsConnectionCount = (): number => {
+  let count = 0;
+  sessionConnections.forEach((clients) => { count += clients.size; });
+  return count;
+};
