@@ -59,8 +59,13 @@ healthRoutes.get('/ready', async (_req, res) => {
   }
 });
 
-// Metriken für Prometheus/Grafana — nur intern erreichbar (hinter Proxy)
-healthRoutes.get('/metrics', async (_req, res) => {
+// Metriken für Prometheus/Grafana — nur von localhost erreichbar
+healthRoutes.get('/metrics', async (req, res) => {
+  const ip = req.ip ?? '';
+  if (ip !== '127.0.0.1' && ip !== '::1' && ip !== '::ffff:127.0.0.1') {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
   activeSessions.set(getActiveSessionCount());
   wsConnections.set(getActiveWsConnectionCount());
   dbPoolTotal.set(db.totalCount);
