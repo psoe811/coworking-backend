@@ -6,6 +6,7 @@ import { db } from '../../config/db';
 import { validateToken } from '../../middleware/auth';
 import { logger } from '../../config/logger';
 import { UUID_REGEX } from '../../utils/validation';
+import { randomUUID } from 'crypto';
 import * as Y from 'yjs';
 import { createVersion, pruneAutoVersions } from '../history/history.service';
 
@@ -15,6 +16,14 @@ let wss: WebSocketServer | null = null;
 
 const DEBOUNCE_MS = 5000;
 const REDIS_SNAPSHOT_TTL = 60 * 60 * 24; // 24 Stunden
+
+// N3 — WebSocket-Abuse-Schutz (env-konfigurierbar): Verbindungslimit pro Nutzer + max. Frame-Größe.
+const WS_MAX_CONN_PER_USER = Number(process.env.WS_MAX_CONN_PER_USER ?? 20);
+const WS_MAX_PAYLOAD = Number(process.env.WS_MAX_PAYLOAD ?? 5 * 1024 * 1024); // 5 MB
+const userConnections = new Map<string, number>();
+
+// N6 — Save-Listener-Tracking ohne Monkey-Patch am Y.Doc (GC-freundlich via WeakSet).
+const docsWithSaveListener = new WeakSet<Y.Doc>();
 
 // ── Horizontale Skalierung: Redis Pub/Sub ────────────────
 // Einmaliger Handler: leitet eingehende Pub/Sub-Nachrichten an lokale WebSocket-Clients weiter.
@@ -65,9 +74,8 @@ setPersistence({
     // Solange jemand tippt, wird der Timer zurückgesetzt → 1 Write statt 1 pro Tastendruck.
     // PERF: Guard — verhindert mehrfache Listener falls bindState für dieselbe ydoc-Instanz
     // mehrfach aufgerufen wird (z.B. bei parallelen Verbindungen).
-    const docWithFlag = ydoc as Y.Doc & { _saveListenerRegistered?: boolean };
-    if (docWithFlag._saveListenerRegistered) return;
-    docWithFlag._saveListenerRegistered = true;
+    if (docsWithSaveListener.has(ydoc)) return;
+    docsWithSaveListener.add(ydoc);
 
     ydoc.on('update', () => {
       const existing = saveTimers.get(sessionId);
@@ -137,7 +145,7 @@ setPersistence({
 });
 
 export function setupWebSocketServer(server: Server): void {
-  const localWss = new WebSocketServer({ noServer: true });
+  const localWss = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD });
   wss = localWss;
 
   // ── M5 Fix — Validierung im upgrade Event ────────────
@@ -201,6 +209,18 @@ export function setupWebSocketServer(server: Server): void {
     const sessionId = augmented.sessionId ?? 'unknown';
     const authRequest = request as typeof request & { authUserId?: string };
     const userId = authRequest.authUserId ?? 'dev-user';
+    // N5: in Dev (kein echter Auth-User) eindeutige Präsenz-ID je Verbindung,
+    // damit mehrere Dev-Tabs im Präsenzzähler realistisch erscheinen.
+    const presenceId = authRequest.authUserId ?? `dev-user-${randomUUID().slice(0, 8)}`;
+
+    // N3: Verbindungslimit pro Nutzer (Abuse-/DoS-Schutz). Bei Überschreitung wird die Verbindung geschlossen.
+    const openForUser = userConnections.get(userId) ?? 0;
+    if (openForUser >= WS_MAX_CONN_PER_USER) {
+      logger.warn({ sessionId, userId, open: openForUser }, '[WS] Verbindungslimit erreicht — abgelehnt');
+      ws.close(1008, 'connection limit reached');
+      return;
+    }
+    userConnections.set(userId, openForUser + 1);
 
     logger.info({ sessionId, userId }, '[WS] connect');
 
@@ -213,13 +233,18 @@ export function setupWebSocketServer(server: Server): void {
     }
     sessionConnections.get(sessionId)?.add(ws);
 
-    redis.sadd(`session:${sessionId}:users`, userId)
+    redis.sadd(`session:${sessionId}:users`, presenceId)
       .then(() => logger.info({ sessionId, userId }, '[Redis] SADD users'))
       .catch((err) => logger.error({ err, sessionId }, '[Redis] SADD Fehler'));
 
     setupWSConnection(ws, request, { docName: sessionId, gc: true });
 
     ws.on('close', () => {
+      // N3: Nutzer-Verbindungszähler dekrementieren
+      const left = (userConnections.get(userId) ?? 1) - 1;
+      if (left <= 0) userConnections.delete(userId);
+      else userConnections.set(userId, left);
+
       sessionConnections.get(sessionId)?.delete(ws);
       if (sessionConnections.get(sessionId)?.size === 0) {
         // Letzte lokale Verbindung weg: Debounce-Timer canceln (writeState übernimmt den finalen Save).
@@ -235,7 +260,7 @@ export function setupWebSocketServer(server: Server): void {
           .catch((err) => logger.error({ err, sessionId }, '[Pub/Sub] Unsubscribe Fehler'));
       }
       logger.info({ sessionId, userId }, '[WS] disconnect');
-      redis.srem(`session:${sessionId}:users`, userId)
+      redis.srem(`session:${sessionId}:users`, presenceId)
         .then(() => logger.info({ sessionId, userId }, '[Redis] SREM users'))
         .catch((err) => logger.error({ err, sessionId }, '[Redis] SREM Fehler'));
     });
