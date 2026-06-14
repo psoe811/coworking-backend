@@ -59,12 +59,25 @@ healthRoutes.get('/ready', async (_req, res) => {
   }
 });
 
-// Metriken für Prometheus/Grafana — nur von localhost erreichbar
+// Metriken für Prometheus/Grafana — geschützt (M19/M20-Abgleich):
+//  • METRICS_TOKEN gesetzt (Produktion): Bearer-Token (oder ?token=) muss passen — unabhängig von Gruppe 1.
+//  • sonst (Entwicklung): nur von localhost erreichbar.
+// Zusätzlich sperrt der Reverse-Proxy /metrics extern (Defense-in-Depth, siehe deploy/nginx.conf).
 healthRoutes.get('/metrics', async (req, res) => {
-  const ip = req.ip ?? '';
-  if (ip !== '127.0.0.1' && ip !== '::1' && ip !== '::ffff:127.0.0.1') {
-    res.status(403).json({ error: 'Forbidden' });
-    return;
+  const expectedToken = process.env.METRICS_TOKEN;
+  if (expectedToken) {
+    const header = req.headers.authorization ?? '';
+    const provided = header.startsWith('Bearer ') ? header.slice(7) : (req.query.token as string | undefined);
+    if (provided !== expectedToken) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+  } else {
+    const ip = req.ip ?? '';
+    if (ip !== '127.0.0.1' && ip !== '::1' && ip !== '::ffff:127.0.0.1') {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
   }
   activeSessions.set(getActiveSessionCount());
   wsConnections.set(getActiveWsConnectionCount());

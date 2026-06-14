@@ -45,6 +45,13 @@ if (process.env.NODE_ENV === 'production' && !process.env.CORS_ORIGIN) {
 }
 app.use(cors({ origin: process.env.CORS_ORIGIN ?? '*' }));
 
+// N2: In Produktion MUSS ein Auth-Dienst angebunden sein — sonst liefe die API ungeschützt
+// (authMiddleware würde ohne AUTH_SERVICE_URL alle Anfragen als dev-user durchwinken).
+// Fail-fast statt still offen — analog zur CORS-Prüfung oben.
+if (process.env.NODE_ENV === 'production' && !process.env.AUTH_SERVICE_URL) {
+  throw new Error('AUTH_SERVICE_URL muss in Produktion gesetzt sein — sonst ist die API unauthentifiziert');
+}
+
 // Parst den Request-Body als JSON — ohne das ist req.body immer undefined.
 // Limit: 1MB — ausreichend für alle normalen Aktionen, verhindert übermäßig große Requests.
 app.use(express.json({ limit: '1mb' }));
