@@ -15,8 +15,10 @@ import { historyRoutes } from './services/history/routes';
 import { commentRoutes } from './services/comments/routes';
 import { reviewRoutes } from './services/reviews/routes';
 import { notificationRoutes } from './services/notifications/routes';
+import { healthRoutes } from './services/health/routes';
 import { authMiddleware } from './middleware/auth';
 import { errorHandler } from './middleware/errorHandler';
+import { httpMetrics } from './middleware/httpMetrics';
 
 export const app = express();
 
@@ -43,6 +45,13 @@ if (process.env.NODE_ENV === 'production' && !process.env.CORS_ORIGIN) {
 }
 app.use(cors({ origin: process.env.CORS_ORIGIN ?? '*' }));
 
+// N2: In Produktion MUSS ein Auth-Dienst angebunden sein — sonst liefe die API ungeschützt
+// (authMiddleware würde ohne AUTH_SERVICE_URL alle Anfragen als dev-user durchwinken).
+// Fail-fast statt still offen — analog zur CORS-Prüfung oben.
+if (process.env.NODE_ENV === 'production' && !process.env.AUTH_SERVICE_URL) {
+  throw new Error('AUTH_SERVICE_URL muss in Produktion gesetzt sein — sonst ist die API unauthentifiziert');
+}
+
 // Parst den Request-Body als JSON — ohne das ist req.body immer undefined.
 // Limit: 1MB — ausreichend für alle normalen Aktionen, verhindert übermäßig große Requests.
 app.use(express.json({ limit: '1mb' }));
@@ -50,13 +59,13 @@ app.use(express.json({ limit: '1mb' }));
 // Loggt jede HTTP-Anfrage strukturiert (JSON in Prod, lesbar in Dev).
 app.use(pinoHttp({ logger }));
 
+// Misst die Antwortzeit jedes Requests für Prometheus.
+app.use(httpMetrics);
+
 // ── Öffentliche Routen (ohne Auth) ───────────────────────────────────────────
 
-// Health-Check: antwortet sofort ohne Auth-Prüfung.
-// Wird von Docker und Monitoring-Tools genutzt um zu prüfen ob der Server läuft.
-app.get('/health', (_req, res) => {
-  res.json({ status: 'ok', timestamp: new Date().toISOString() });
-});
+// Health/Readiness/Metrics: ohne Auth, vor Rate Limiting
+app.use(healthRoutes);
 
 // ── Rate Limiting ─────────────────────────────────────────────────────────────
 // Begrenzt REST-API-Anfragen auf 200 pro 15 Minuten pro IP.
