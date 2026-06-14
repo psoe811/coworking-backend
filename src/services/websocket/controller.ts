@@ -319,3 +319,13 @@ export async function closeWebSocketServer(): Promise<void> {
     });
   });
 }
+
+export function getActiveSessionCount(): number {
+  return sessionConnections.size;
+}
+
+export function getActiveWsConnectionCount(): number {
+  let count = 0;
+  sessionConnections.forEach((clients) => { count += clients.size; });
+  return count;
+}
