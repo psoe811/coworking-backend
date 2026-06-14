@@ -6,13 +6,10 @@ import { db } from '../../config/db';
 import { logger } from '../../config/logger';
 import { broadcastToSession } from '../websocket/controller';
 import { notifyCommentReply, notifyMentions, notifyNewComment } from '../notifications/notification.service';
+import { COMMENT_COLS } from './comments.repository';
+import { UUID_REGEX } from '../../utils/validation';
 
 export const commentRoutes = Router();
-
-// Gemeinsame Spaltenliste — hält SELECT und RETURNING konsistent (inkl. der M18-Felder und review_id).
-const COMMENT_COLS =
-    'id, session_id, author_id, content, position, parent_id, review_id, resolved_at, resolved_by, created_at';
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 
 /**
@@ -53,14 +50,14 @@ commentRoutes.post('/sessions/:id/comments', async (req: Request, res: Response)
     }
 
     // parent_id ist optional — wenn angegeben muss es eine gültige UUID sein.
-    if (parent_id !== undefined && parent_id !== null && (typeof parent_id !== 'string' || !UUID_RE.test(parent_id))) {
+    if (parent_id !== undefined && parent_id !== null && (typeof parent_id !== 'string' || !UUID_REGEX.test(parent_id))) {
         res.status(400).json({ error: { message: 'parent_id muss eine gültige UUID sein', status: 400 } });
         return;
     }
 
     // review_id validieren:
     if (review_id) {
-        if (typeof review_id !== 'string' || !UUID_RE.test(review_id)) {
+        if (typeof review_id !== 'string' || !UUID_REGEX.test(review_id)) {
             res.status(400).json({ error: { message: 'review_id muss eine gültige UUID sein', status: 400 } });
             return;
         }

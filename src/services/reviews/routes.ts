@@ -2,10 +2,9 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { addFeedback, claimReview, createReview, getReview } from './review.service';
 import { broadcastToSession } from '../websocket/controller';
 import { notifyReviewClaimed, notifyReviewCreated, notifyReviewFeedback } from '../notifications/notification.service';
+import { UUID_REGEX } from '../../utils/validation';
 
 export const reviewRoutes = Router();
-
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 reviewRoutes.post('/reviews', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {

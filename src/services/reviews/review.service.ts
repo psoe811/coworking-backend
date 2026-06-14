@@ -1,4 +1,5 @@
 import { db } from '../../config/db';
+import { getReviewComments } from '../comments/comments.repository';
 
 export async function createReview(
     sessionId: string,
@@ -65,16 +66,7 @@ export async function getReview(reviewId: string) {
     const review = result.rows[0] ?? null;
     if (!review) return null;
 
-    const comments = await db.query(
-        `SELECT id, session_id, author_id, content, position, review_id, resolved_at, created_at
-         FROM comments WHERE review_id = $1 ORDER BY created_at ASC`,
-        [reviewId]
-    );
-
-    return {
-        ...review,
-        comments: comments.rows,
-        open_comments: comments.rows.filter((c: { resolved_at: string | null }) => !c.resolved_at).length,
-        resolved_comments: comments.rows.filter((c: { resolved_at: string | null }) => c.resolved_at).length,
-    };
+    // M23-Aggregation über die gemeinsame Kommentar-Schicht (R1/R2/R5: konsistente Spalten, keine Duplikat-Logik).
+    const { comments, open_comments, resolved_comments } = await getReviewComments(reviewId);
+    return { ...review, comments, open_comments, resolved_comments };
 }

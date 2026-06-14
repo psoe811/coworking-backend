@@ -3,6 +3,7 @@ import { Router, Request, Response } from 'express';
 import { db } from '../../config/db';
 import { redis } from '../../config/redis';
 import { logger } from '../../config/logger';
+import { getReviewCommentsBatch } from '../comments/comments.repository';
 
 export const sessionRoutes = Router();
 
@@ -138,24 +139,13 @@ sessionRoutes.get('/:id/reviews', async (req: Request, res: Response) => {
       [id]
     );
 
-    const reviews = await Promise.all(
-      result.rows.map(async (review: Record<string, unknown>) => {
-        const comments = await db.query(
-          `SELECT id, author_id, content, position, 
-                  review_id, created_at, resolved_at
-           FROM comments 
-           WHERE review_id = $1 
-           ORDER BY created_at ASC`,
-          [review.id]
-        );
-        return {
-          ...review,
-          comments: comments.rows,
-          open_comments: comments.rows.filter((c: { resolved_at: string | null }) => !c.resolved_at).length,
-          resolved_comments: comments.rows.filter((c: { resolved_at: string | null }) => c.resolved_at).length,
-        };
-      })
-    );
+    // R3: Kommentare aller Reviews in EINER Abfrage laden (kein N+1), über die gemeinsame Kommentar-Schicht (R1/R2/R5).
+    const reviewIds = result.rows.map((r: { id: string }) => r.id);
+    const commentsByReview = await getReviewCommentsBatch(reviewIds);
+    const reviews = result.rows.map((review: { id: string }) => ({
+      ...review,
+      ...commentsByReview.get(review.id),
+    }));
 
     res.json(reviews);
   } catch (err) {
