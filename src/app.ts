@@ -15,8 +15,10 @@ import { historyRoutes } from './services/history/routes';
 import { commentRoutes } from './services/comments/routes';
 import { reviewRoutes } from './services/reviews/routes';
 import { notificationRoutes } from './services/notifications/routes';
+import { healthRoutes } from './services/health/routes';
 import { authMiddleware } from './middleware/auth';
 import { errorHandler } from './middleware/errorHandler';
+import { httpMetrics } from './middleware/httpMetrics';
 
 export const app = express();
 
@@ -50,13 +52,13 @@ app.use(express.json({ limit: '1mb' }));
 // Loggt jede HTTP-Anfrage strukturiert (JSON in Prod, lesbar in Dev).
 app.use(pinoHttp({ logger }));
 
+// Misst die Antwortzeit jedes Requests für Prometheus.
+app.use(httpMetrics);
+
 // ── Öffentliche Routen (ohne Auth) ───────────────────────────────────────────
 
-// Health-Check: antwortet sofort ohne Auth-Prüfung.
-// Wird von Docker und Monitoring-Tools genutzt um zu prüfen ob der Server läuft.
-app.get('/health', (_req, res) => {
-  res.json({ status: 'ok', timestamp: new Date().toISOString() });
-});
+// Health/Readiness/Metrics: ohne Auth, vor Rate Limiting
+app.use(healthRoutes);
 
 // ── Rate Limiting ─────────────────────────────────────────────────────────────
 // Begrenzt REST-API-Anfragen auf 200 pro 15 Minuten pro IP.
