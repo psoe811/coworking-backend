@@ -21,7 +21,6 @@ services:
       - CALLBACK_DEBOUNCE_WAIT=2000
       - CALLBACK_DEBOUNCE_MAXWAIT=5000
     volumes:
-      - .:/app              # Live-Code-Sync: Änderungen sofort im Container sichtbar
       - /app/node_modules   # node_modules im Container bleiben erhalten (nicht überschrieben)
     depends_on:
       # App startet erst wenn PostgreSQL und Redis tatsächlich bereit sind
@@ -29,7 +28,7 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-    command: npm run dev
+    command: node dist/index.js
 
   # ── PostgreSQL ────────────────────────────────────────────────────────────
   postgres:
