@@ -28,6 +28,11 @@ jest.mock('../config/redis', () => ({
     srem: jest.fn().mockResolvedValue(1),
     smembers: jest.fn().mockResolvedValue([]),
     publish: jest.fn().mockResolvedValue(1),
+    set: jest.fn().mockResolvedValue('OK'),
+    del: jest.fn().mockResolvedValue(1),
+    get: jest.fn().mockResolvedValue(null),
+    getBuffer: jest.fn().mockResolvedValue(null),
+    scan: jest.fn().mockResolvedValue(['0', []]),
   },
   connectRedis: jest.fn().mockResolvedValue(undefined),
   subscriber: {
@@ -109,9 +114,9 @@ describe('M5 — WebSocket Server', () => {
     ws.on('open', () => {
       // Kurze Verzögerung: SADD ist async, wir warten bis der Aufruf abgeschlossen ist.
       setTimeout(() => {
-        expect(redis.sadd as jest.Mock).toHaveBeenCalledWith(
-          `session:${SESSION_2}:users`,
-          expect.any(String)
+        expect(redis.set as jest.Mock).toHaveBeenCalledWith(
+          expect.stringContaining(`presence:${SESSION_2}:`),
+          '1', 'EX', expect.any(Number)
         );
         ws.close();
         done();
@@ -128,11 +133,9 @@ describe('M5 — WebSocket Server', () => {
       const ws2 = new WebSocket(`ws://localhost:${port}/sync/${SESSION_SHARED}`);
       ws2.on('open', () => {
         setTimeout(() => {
-          expect(redis.sadd as jest.Mock).toHaveBeenCalledTimes(2);
-          expect(redis.sadd as jest.Mock).toHaveBeenCalledWith(
-            `session:${SESSION_SHARED}:users`,
-            expect.any(String)
-          );
+          const presenceSets = (redis.set as jest.Mock).mock.calls
+            .filter((c) => String(c[0]).startsWith(`presence:${SESSION_SHARED}:`));
+          expect(presenceSets.length).toBe(2);
           ws1.close();
           ws2.close();
           done();
@@ -150,9 +153,8 @@ describe('M5 — WebSocket Server', () => {
     ws.on('open', () => ws.close());
     ws.on('close', () => {
       setTimeout(() => {
-        expect(redis.srem as jest.Mock).toHaveBeenCalledWith(
-          `session:${SESSION_3}:users`,
-          expect.any(String)
+        expect(redis.del as jest.Mock).toHaveBeenCalledWith(
+          expect.stringContaining(`presence:${SESSION_3}:`)
         );
         done();
       }, 50);
@@ -169,11 +171,9 @@ describe('M5 — WebSocket Server', () => {
     const onAllOpen = () => {
       setTimeout(() => {
         // Jeder Client muss genau einmal per SADD registriert worden sein.
-        expect(redis.sadd as jest.Mock).toHaveBeenCalledTimes(5);
-        expect(redis.sadd as jest.Mock).toHaveBeenCalledWith(
-          `session:${SESSION_5USERS}:users`,
-          expect.any(String)
-        );
+        const presenceSets = (redis.set as jest.Mock).mock.calls
+          .filter((c) => String(c[0]).startsWith(`presence:${SESSION_5USERS}:`));
+        expect(presenceSets.length).toBe(5);
         sockets.forEach((ws) => ws.close());
         done();
       }, 50);

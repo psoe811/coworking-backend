@@ -25,25 +25,6 @@ async function start() {
   await connectDB();
   await connectRedis();
 
-  // Geister-User aus vorigen Serverläufen bereinigen (Crash, Kill, Neustart).
-  // Ohne diesen Schritt zeigt GET /sessions/:id nach jedem Neustart veraltete User-Listen.
-  // SCAN statt KEYS: nicht-blockierend — Redis kann während des Scans weiter arbeiten.
-  {
-    const staleKeys: string[] = [];
-    let cursor = '0';
-    do {
-      const [nextCursor, batch] = await redis.scan(cursor, 'MATCH', 'session:*:users', 'COUNT', 100);
-      staleKeys.push(...batch);
-      cursor = nextCursor;
-    } while (cursor !== '0');
-
-    if (staleKeys.length > 0) {
-      // Array statt Spread: redis.del(...keys) crasht bei sehr vielen Keys durch Stack-Overflow
-      await redis.del(staleKeys);
-      logger.info({ count: staleKeys.length }, '[Start] Veraltete User-Sets bereinigt');
-    }
-  }
-
   httpServer.listen(PORT, () => {
     logger.info({ port: PORT }, 'Server gestartet');
   });
@@ -93,4 +74,4 @@ async function shutdown(signal: string): Promise<void> {
 }
 
 process.on('SIGTERM', () => shutdown('SIGTERM'));
-process.on('SIGINT',  () => shutdown('SIGINT'));
+process.on('SIGINT',  () => shutdown('SIGINT')); 

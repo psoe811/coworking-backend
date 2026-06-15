@@ -1,19 +1,29 @@
-# Basis-Image: Node.js 20 LTS auf Alpine Linux (minimale Größe)
-FROM node:20-alpine
+# ── Stage 1: Build ───────────────────────────────────────────────────────────
+# Kompiliert TypeScript zu JavaScript.
+# Dieser Stage landet nicht im finalen Image — nur das Ergebnis wird übernommen.
+FROM node:20-alpine AS builder
 
-# Arbeitsverzeichnis im Container
 WORKDIR /app
 
-# Zuerst nur package*.json kopieren — Docker cached diesen Layer separat.
-# npm install wird nur wiederholt wenn sich package.json ändert, nicht bei jedem Code-Edit.
 COPY package*.json ./
-RUN npm install
+RUN npm ci
 
-# Restlichen Quellcode kopieren (nach npm install für besseres Layer-Caching)
 COPY . .
+RUN npm run build
 
-# Port dokumentieren (wird von docker-compose gemappt)
+# ── Stage 2: Production ───────────────────────────────────────────────────────
+# Minimales Image: nur die kompilierten JS-Dateien und Produktions-Dependencies.
+# Kein TypeScript, kein ts-node-dev, keine Dev-Tools — kleineres und sichereres Image.
+FROM node:20-alpine AS production
+
+WORKDIR /app
+
+COPY package*.json ./
+RUN npm ci --omit=dev
+
+COPY --from=builder /app/dist ./dist
+COPY db ./db
+
 EXPOSE 3000
 
-# Startet den Server mit Hot-Reload via ts-node-dev
-CMD ["npm", "run", "dev"]
+CMD ["npm", "start"]

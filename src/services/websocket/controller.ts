@@ -5,8 +5,6 @@ import { redis, subscriber } from '../../config/redis';
 import { db } from '../../config/db';
 import { validateToken } from '../../middleware/auth';
 import { logger } from '../../config/logger';
-import { UUID_REGEX } from '../../utils/validation';
-import { randomUUID } from 'crypto';
 import * as Y from 'yjs';
 import { createVersion, pruneAutoVersions } from '../history/history.service';
 
@@ -16,6 +14,11 @@ let wss: WebSocketServer | null = null;
 
 const DEBOUNCE_MS = 5000;
 const REDIS_SNAPSHOT_TTL = 60 * 60 * 24; // 24 Stunden
+
+// Präsenzverwaltung (M22): TTL in Sekunden, Heartbeat-Intervall in Millisekunden.
+// Invariante: HEARTBEAT_INTERVAL < (PRESENCE_TTL * 1000) / 2
+const PRESENCE_TTL = 30;
+const HEARTBEAT_INTERVAL = 10_000;
 
 // N3 — WebSocket-Abuse-Schutz (env-konfigurierbar): Verbindungslimit pro Nutzer + max. Frame-Größe.
 const WS_MAX_CONN_PER_USER = Number(process.env.WS_MAX_CONN_PER_USER ?? 20);
@@ -156,8 +159,9 @@ export function setupWebSocketServer(server: Server): void {
     }
 
     const sessionId = request.url.replace(/\/sync\/([^?]*).*/, '$1');
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-    if (!UUID_REGEX.test(sessionId)) {
+    if (!uuidRegex.test(sessionId)) {
       logger.warn({ sessionId }, '[WS] Ungültige Session-ID — abgelehnt');
       socket.destroy();
       return;
@@ -209,9 +213,6 @@ export function setupWebSocketServer(server: Server): void {
     const sessionId = augmented.sessionId ?? 'unknown';
     const authRequest = request as typeof request & { authUserId?: string };
     const userId = authRequest.authUserId ?? 'dev-user';
-    // N5: in Dev (kein echter Auth-User) eindeutige Präsenz-ID je Verbindung,
-    // damit mehrere Dev-Tabs im Präsenzzähler realistisch erscheinen.
-    const presenceId = authRequest.authUserId ?? `dev-user-${randomUUID().slice(0, 8)}`;
 
     // N3: Verbindungslimit pro Nutzer (Abuse-/DoS-Schutz). Bei Überschreitung wird die Verbindung geschlossen.
     const openForUser = userConnections.get(userId) ?? 0;
@@ -222,7 +223,10 @@ export function setupWebSocketServer(server: Server): void {
     }
     userConnections.set(userId, openForUser + 1);
 
-    logger.info({ sessionId, userId }, '[WS] connect');
+    const connId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const presenceKey = `presence:${sessionId}:${userId}:${connId}`;
+
+    logger.info({ sessionId, userId, connId }, '[WS] connect');
 
     const isFirstLocalConnection = !sessionConnections.has(sessionId);
     if (isFirstLocalConnection) {
@@ -233,9 +237,14 @@ export function setupWebSocketServer(server: Server): void {
     }
     sessionConnections.get(sessionId)?.add(ws);
 
-    redis.sadd(`session:${sessionId}:users`, presenceId)
-      .then(() => logger.info({ sessionId, userId }, '[Redis] SADD users'))
-      .catch((err) => logger.error({ err, sessionId }, '[Redis] SADD Fehler'));
+    redis.set(presenceKey, '1', 'EX', PRESENCE_TTL)
+      .then(() => logger.info({ sessionId, userId, connId }, '[Presence] Key gesetzt'))
+      .catch((err) => logger.error({ err, sessionId }, '[Presence] Key Fehler'));
+
+    const heartbeat = setInterval(() => {
+      redis.set(presenceKey, '1', 'EX', PRESENCE_TTL)
+        .catch((err) => logger.error({ err, sessionId }, '[Presence] Heartbeat Fehler'));
+    }, HEARTBEAT_INTERVAL);
 
     setupWSConnection(ws, request, { docName: sessionId, gc: true });
 
@@ -245,10 +254,14 @@ export function setupWebSocketServer(server: Server): void {
       if (left <= 0) userConnections.delete(userId);
       else userConnections.set(userId, left);
 
+      clearInterval(heartbeat);
+      redis.del(presenceKey)
+        .then(() => logger.info({ sessionId, userId, connId }, '[Presence] Key gelöscht'))
+        .catch((err) => logger.error({ err, sessionId }, '[Presence] Key löschen Fehler'));
+
       sessionConnections.get(sessionId)?.delete(ws);
       if (sessionConnections.get(sessionId)?.size === 0) {
         // Letzte lokale Verbindung weg: Debounce-Timer canceln (writeState übernimmt den finalen Save).
-        // Nur beim letzten User canceln — solange andere noch tippen, soll der Timer weiterlaufen.
         const pendingTimer = saveTimers.get(sessionId);
         if (pendingTimer) {
           clearTimeout(pendingTimer);
@@ -260,9 +273,6 @@ export function setupWebSocketServer(server: Server): void {
           .catch((err) => logger.error({ err, sessionId }, '[Pub/Sub] Unsubscribe Fehler'));
       }
       logger.info({ sessionId, userId }, '[WS] disconnect');
-      redis.srem(`session:${sessionId}:users`, presenceId)
-        .then(() => logger.info({ sessionId, userId }, '[Redis] SREM users'))
-        .catch((err) => logger.error({ err, sessionId }, '[Redis] SREM Fehler'));
     });
   });
 }
@@ -284,7 +294,6 @@ export async function closeWebSocketServer(): Promise<void> {
   saveTimers.clear();
 
   // Alle aktiven Sessions persistieren BEVOR die Verbindungen getrennt werden.
-  // Sonst wird der Inhalt nicht gespeichert und geht beim Neustart verloren.
   const flushPromises: Promise<void>[] = [];
   for (const [sessionId] of sessionConnections) {
     const ydoc = yjsDocs.get(sessionId);
@@ -297,8 +306,6 @@ export async function closeWebSocketServer(): Promise<void> {
           await Promise.all([
             redis.set(`session:${sessionId}:snapshot`, snapshot, 'EX', REDIS_SNAPSHOT_TTL),
             db.query(
-              // UPSERT: gleicher Fix wie im Debounce-Handler —
-              // beim Server-Shutdown könnte die Session noch keinen documents-Eintrag haben.
               `INSERT INTO documents (session_id, content_snapshot, version, updated_at)
                VALUES ($2, $1, 1, NOW())
                ON CONFLICT (session_id) DO UPDATE
@@ -334,10 +341,12 @@ export async function closeWebSocketServer(): Promise<void> {
   });
 }
 
-export const getActiveSessionCount = (): number => sessionConnections.size;
+export function getActiveSessionCount(): number {
+  return sessionConnections.size;
+}
 
-export const getActiveWsConnectionCount = (): number => {
+export function getActiveWsConnectionCount(): number {
   let count = 0;
   sessionConnections.forEach((clients) => { count += clients.size; });
   return count;
-};
+}

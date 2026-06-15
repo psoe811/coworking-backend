@@ -25,6 +25,8 @@ jest.mock('../config/redis', () => ({
     sadd: jest.fn().mockResolvedValue(1),
     srem: jest.fn().mockResolvedValue(1),
     del: jest.fn().mockResolvedValue(1),
+    set: jest.fn().mockResolvedValue('OK'),
+    scan: jest.fn().mockResolvedValue(['0', []]),
   },
   connectRedis: jest.fn().mockResolvedValue(undefined),
   subscriber: {
@@ -112,8 +114,8 @@ describe('M5 — Session Manager (REST)', () => {
     // Normalfall: Session existiert, aber gerade ist niemand per WebSocket verbunden.
     it('gibt Session mit leerer Nutzerliste zurück', async () => {
       (db.query as jest.Mock).mockResolvedValueOnce({ rows: [FAKE_SESSION] });
-      // Redis gibt leeres Set zurück → active_users: []
-      (redis.smembers as jest.Mock).mockResolvedValueOnce([]);
+      // M22: keine presence-Keys → active_users: []
+      (redis.scan as jest.Mock).mockResolvedValueOnce(['0', []]);
 
       const res = await request(app).get('/api/sessions/abc-123-uuid');
 
@@ -125,8 +127,11 @@ describe('M5 — Session Manager (REST)', () => {
     // M5-Kernfunktion: active_users zeigt alle gerade verbundenen WebSocket-Clients aus Redis.
     it('gibt Session mit aktiven Nutzern zurück', async () => {
       (db.query as jest.Mock).mockResolvedValueOnce({ rows: [FAKE_SESSION] });
-      // Redis gibt zwei Nutzer zurück — wie es nach zwei WS-Connects aussehen würde.
-      (redis.smembers as jest.Mock).mockResolvedValueOnce(['dev-user', 'nutzer-2']);
+      // M22: presence-Keys zweier Nutzer (Format presence:{sessionId}:{userId}:{connId}) → dedupliziert.
+      (redis.scan as jest.Mock).mockResolvedValueOnce([
+        '0',
+        ['presence:abc-123-uuid:dev-user:c1', 'presence:abc-123-uuid:nutzer-2:c2'],
+      ]);
 
       const res = await request(app).get('/api/sessions/abc-123-uuid');
 
