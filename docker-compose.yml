@@ -10,7 +10,7 @@ services:
       - '3001:3001'  # reserviert für spätere Nutzung
     environment:
       # Im Docker-Netzwerk sind Services über ihren Namen erreichbar
-      - NODE_ENV=development
+      - NODE_ENV=production
       - DB_HOST=postgres
       - DB_PORT=5432
       - DB_NAME=projekt5
