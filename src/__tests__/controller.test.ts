@@ -13,6 +13,9 @@ import {
   closeWebSocketServer,
 } from '../services/websocket/controller';
 import { redis } from '../config/redis';
+import { db } from '../config/db';
+import { setPersistence } from 'y-websocket/bin/utils';
+import * as Y from 'yjs';
 
 const SESSION_A = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const SESSION_B = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -48,6 +51,18 @@ jest.mock('y-websocket/bin/utils', () => ({
   setPersistence: jest.fn(),
   docs: new Map(),
 }));
+
+jest.mock('../services/history/history.service', () => ({
+  createVersion: jest.fn().mockResolvedValue(undefined),
+  pruneAutoVersions: jest.fn().mockResolvedValue(undefined),
+}));
+
+// bindState/writeState werden beim Laden des Controllers registriert (Modul-Ebene).
+// clearMocks:true würde mock.calls vor jedem Test leeren — daher hier sofort abgreifen,
+// bevor irgendein Test-Lifecycle startet.
+const _persistenceCall = (setPersistence as jest.Mock).mock.calls[0]?.[0];
+const bindStateHandler: (sessionId: string, ydoc: Y.Doc) => Promise<void> = _persistenceCall?.bindState;
+const writeStateHandler: (sessionId: string, ydoc: Y.Doc) => Promise<void> = _persistenceCall?.writeState;
 
 // Öffnet eine WS-Verbindung und wartet bis sie wirklich offen ist.
 function connect(port: number, sessionId: string): Promise<WebSocket> {
@@ -177,6 +192,96 @@ describe('N4 — WebSocket Controller', () => {
 
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(ws.readyState).toBe(WebSocket.CLOSED);
+    });
+  });
+
+  // ── Persistenz (bindState / writeState) ──────────────────────────────────────
+
+  describe('Persistenz (bindState / writeState)', () => {
+    const SESSION_P = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
+
+    beforeEach(() => {
+      (db.query as jest.Mock).mockReset();
+      (redis.getBuffer as jest.Mock).mockReset();
+      (redis.set as jest.Mock).mockReset();
+    });
+
+    describe('bindState', () => {
+      it('lädt Snapshot aus Redis wenn vorhanden — kein DB-Zugriff', async () => {
+        const source = new Y.Doc();
+        source.getText('content').insert(0, 'Hallo');
+        const snapshot = Buffer.from(Y.encodeStateAsUpdate(source));
+        (redis.getBuffer as jest.Mock).mockResolvedValueOnce(snapshot);
+
+        const ydoc = new Y.Doc();
+        await bindStateHandler(SESSION_P, ydoc);
+
+        expect(redis.getBuffer).toHaveBeenCalledWith(`session:${SESSION_P}:snapshot`);
+        expect(db.query).not.toHaveBeenCalled();
+      });
+
+      it('fällt auf PostgreSQL zurück wenn Redis leer ist', async () => {
+        const source = new Y.Doc();
+        const snapshot = Buffer.from(Y.encodeStateAsUpdate(source));
+        (redis.getBuffer as jest.Mock).mockResolvedValueOnce(null);
+        (db.query as jest.Mock).mockResolvedValueOnce({ rows: [{ content_snapshot: snapshot }] });
+
+        const ydoc = new Y.Doc();
+        await bindStateHandler(SESSION_P, ydoc);
+
+        expect(db.query).toHaveBeenCalledWith(
+          expect.stringContaining('content_snapshot'),
+          [SESSION_P]
+        );
+        // Nach DB-Laden: in Redis cachen damit der nächste Aufruf schneller ist
+        expect(redis.set).toHaveBeenCalledWith(
+          `session:${SESSION_P}:snapshot`,
+          snapshot,
+          'EX',
+          expect.any(Number)
+        );
+      });
+
+      it('startet mit leerem Dokument wenn kein Snapshot existiert', async () => {
+        (redis.getBuffer as jest.Mock).mockResolvedValueOnce(null);
+        (db.query as jest.Mock).mockResolvedValueOnce({ rows: [] });
+
+        const ydoc = new Y.Doc();
+        await bindStateHandler(SESSION_P, ydoc);
+
+        // Kein Snapshot → kein Cachen nötig
+        expect(redis.set).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('writeState', () => {
+      it('speichert Snapshot in Redis und PostgreSQL gleichzeitig', async () => {
+        (db.query as jest.Mock).mockResolvedValue({ rows: [] });
+
+        const ydoc = new Y.Doc();
+        await writeStateHandler(SESSION_P, ydoc);
+
+        expect(redis.set).toHaveBeenCalledWith(
+          `session:${SESSION_P}:snapshot`,
+          expect.any(Buffer),
+          'EX',
+          expect.any(Number)
+        );
+        expect(db.query).toHaveBeenCalledWith(
+          expect.stringContaining('ON CONFLICT'),
+          expect.arrayContaining([SESSION_P])
+        );
+      });
+
+      it('erstellt einen Versionseintrag beim Disconnect', async () => {
+        (db.query as jest.Mock).mockResolvedValue({ rows: [] });
+        const { createVersion } = require('../services/history/history.service');
+
+        const ydoc = new Y.Doc();
+        await writeStateHandler(SESSION_P, ydoc);
+
+        expect(createVersion).toHaveBeenCalledWith(SESSION_P, expect.any(String), 'system');
+      });
     });
   });
 });
