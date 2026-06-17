@@ -7,6 +7,7 @@ import { validateToken } from '../../middleware/auth';
 import { logger } from '../../config/logger';
 import * as Y from 'yjs';
 import { createVersion, pruneAutoVersions } from '../history/history.service';
+import { onUpdate } from '../collaboration/changeTracker';
 
 const sessionConnections = new Map<string, Set<WebSocket>>();
 const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -79,6 +80,16 @@ setPersistence({
     // mehrfach aufgerufen wird (z.B. bei parallelen Verbindungen).
     if (docsWithSaveListener.has(ydoc)) return;
     docsWithSaveListener.add(ydoc);
+
+    // Change/Conflict-Awareness (Schicht 2) — beobachtet jede Änderung, sendet Awareness-Events (advisory).
+    // Vollständig defensiv: Awareness darf den Sync/Save niemals stören.
+    ydoc.on('update', (_u: Uint8Array, _o: unknown, _d: Y.Doc, tr: Y.Transaction) => {
+      try {
+        for (const event of onUpdate(sessionId, tr)) broadcastToSession(sessionId, event);
+      } catch (err) {
+        logger.error({ err, sessionId }, '[Awareness] Listener-Fehler (ignoriert)');
+      }
+    });
 
     ydoc.on('update', () => {
       const existing = saveTimers.get(sessionId);
