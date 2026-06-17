@@ -1,25 +1,17 @@
 import { Request, Response, NextFunction, RequestHandler } from 'express';
 import { db } from '../config/db';
 
-// N1 — Autorisierung: Prüft ob ein User zu einer Session gehört.
-// Dev-Modus (kein AUTH_SERVICE_URL): gibt immer true zurück → kein Block.
+// N1 — Autorisierung: eine SQL-Quelle (getSessionRole, s. u.).
+// Mitgliedschaft und Owner-Status werden aus der Rolle abgeleitet — kein
+// separater session_members-Lookup mehr. Dev-Modus (kein AUTH_SERVICE_URL):
+// getSessionRole liefert 'owner' → beide Prüfungen true (kein Block).
 
 export async function checkSessionMembership(userId: string, sessionId: string): Promise<boolean> {
-  if (!process.env.AUTH_SERVICE_URL) return true;
-  const { rows } = await db.query(
-    'SELECT 1 FROM session_members WHERE session_id = $1 AND user_id = $2',
-    [sessionId, userId]
-  );
-  return rows.length > 0;
+  return (await getSessionRole(userId, sessionId)) !== null;
 }
 
 export async function checkSessionOwner(userId: string, sessionId: string): Promise<boolean> {
-  if (!process.env.AUTH_SERVICE_URL) return true;
-  const { rows } = await db.query(
-    `SELECT 1 FROM session_members WHERE session_id = $1 AND user_id = $2 AND role = 'owner'`,
-    [sessionId, userId]
-  );
-  return rows.length > 0;
+  return (await getSessionRole(userId, sessionId)) === 'owner';
 }
 
 // Middleware für Routen wo req.params.id die Session-UUID ist.
