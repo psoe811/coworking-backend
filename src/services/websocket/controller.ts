@@ -8,6 +8,8 @@ import { logger } from '../../config/logger';
 import * as Y from 'yjs';
 import { createVersion, pruneAutoVersions } from '../history/history.service';
 import { onTextChange, onAwareness, resetSession, User } from '../collaboration/changeTracker';
+import { recordParticipants } from '../participants/participants.service';
+import { appendChangeLog } from '../changelog/changelog.service';
 import { UUID_REGEX } from '../../utils/validation';
 
 const sessionConnections = new Map<string, Set<WebSocket>>();
@@ -96,7 +98,10 @@ setPersistence({
     ydoc.getText('content').observe((event) => {
       try {
         const ctx = { actorUserId: connUsers.get(event.transaction.origin) ?? null, authorOf: (c: number) => authorOf(ydoc, c) };
-        for (const ev of onTextChange(sessionId, event, ctx)) broadcastToSession(sessionId, ev);
+        for (const ev of onTextChange(sessionId, event, ctx)) {
+          broadcastToSession(sessionId, ev);
+          void appendChangeLog(sessionId, ev); // Punkt 3: persistenter, nachlesbarer Feed
+        }
       } catch (err) {
         logger.error({ err, sessionId }, '[Awareness] text-observe Fehler (ignoriert)');
       }
@@ -105,7 +110,12 @@ setPersistence({
     if (awareness?.on && awareness.getStates) {
       awareness.on('update', () => {
         try {
-          for (const ev of onAwareness(sessionId, awareness.getStates!())) broadcastToSession(sessionId, ev);
+          const states = awareness.getStates!();
+          void recordParticipants(sessionId, states); // Punkt 2: ClientID→Nutzer dauerhaft festhalten
+          for (const ev of onAwareness(sessionId, states)) {
+            broadcastToSession(sessionId, ev);
+            void appendChangeLog(sessionId, ev); // Punkt 3
+          }
         } catch { /* defensiv */ }
       });
     }
