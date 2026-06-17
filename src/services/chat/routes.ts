@@ -3,6 +3,7 @@
 // Persistenz (Tabelle chat_messages) ist ein optionales Follow-up.
 import { Router, Request, Response } from 'express';
 import { broadcastToSession } from '../websocket/controller';
+import { requireSessionMember } from '../../middleware/authorization';
 
 export const chatRoutes = Router();
 
@@ -10,9 +11,9 @@ export const chatRoutes = Router();
  * @route POST /api/sessions/:id/chat
  * @body  {string} content
  * @desc  Broadcastet ein `chat.message`-WS-Event an alle Verbundenen der Session.
- * @returns {200} gesendete Nachricht · {400} content fehlt
+ * @returns {200} gesendete Nachricht · {400} content fehlt · {403} kein Mitglied
  */
-chatRoutes.post('/sessions/:id/chat', (req: Request, res: Response): void => {
+chatRoutes.post('/sessions/:id/chat', requireSessionMember, (req: Request, res: Response): void => {
   const { id } = req.params;
   const { content } = req.body;
 

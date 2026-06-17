@@ -4,7 +4,8 @@ import { setupWSConnection, setPersistence, docs as yjsDocs } from 'y-websocket/
 import { redis, subscriber } from '../../config/redis';
 import { db } from '../../config/db';
 import { validateToken } from '../../middleware/auth';
-import { checkSessionMembership } from '../../middleware/authorization';
+import { checkSessionMembership, getSessionRole, SessionRole } from '../../middleware/authorization';
+import { setupReadonlyConnection } from './readonly';
 import { logger } from '../../config/logger';
 import * as Y from 'yjs';
 import { createVersion, pruneAutoVersions } from '../history/history.service';
@@ -239,13 +240,16 @@ export function setupWebSocketServer(server: Server): void {
       (request as typeof request & { authUserId?: string; authUserName?: string }).authUserId = user.id;
       (request as typeof request & { authUserName?: string }).authUserName = user.name;
 
-      // N1: Mitgliedschaftsprüfung — nur Mitglieder dürfen die Session per WS öffnen
+      // N1: Mitgliedschaftsprüfung — nur Mitglieder dürfen die Session per WS öffnen.
+      // Zusätzlich die Rolle ermitteln (für das Schreib-Gating im connection-Handler).
       try {
         if (!await checkSessionMembership(user.id, sessionId)) {
           logger.warn({ sessionId, userId: user.id }, '[WS] N1: Kein Mitglied — abgelehnt');
           socket.destroy();
           return;
         }
+        (request as typeof request & { sessionRole?: SessionRole }).sessionRole =
+          (await getSessionRole(user.id, sessionId)) ?? undefined;
       } catch {
         socket.destroy();
         return;
@@ -299,7 +303,18 @@ export function setupWebSocketServer(server: Server): void {
         .catch((err) => logger.error({ err, sessionId }, '[Presence] Heartbeat Fehler'));
     }, HEARTBEAT_INTERVAL);
 
-    setupWSConnection(ws, request, { docName: sessionId, gc: true });
+    // N1 (Rollen): Editierrecht bestimmen und dem Client mitteilen (FE schaltet Editor read-only).
+    // Dev-Modus (kein AUTH_SERVICE_URL): immer volle Rechte.
+    const role = (request as typeof request & { sessionRole?: SessionRole }).sessionRole;
+    const canEdit = !process.env.AUTH_SERVICE_URL || role === 'owner' || role === 'member';
+    ws.send(JSON.stringify({ type: 'session.role', payload: { role: role ?? 'owner', can_edit: canEdit } }));
+
+    if (canEdit) {
+      setupWSConnection(ws, request, { docName: sessionId, gc: true });
+    } else {
+      // viewer/reviewer: lesen + Awareness ja, aber eingehende Yjs-Schreib-Updates werden verworfen.
+      setupReadonlyConnection(ws, request, sessionId);
+    }
 
     ws.on('close', () => {
       // N3: Nutzer-Verbindungszähler dekrementieren

@@ -3,6 +3,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import * as Y from 'yjs';
 import { db } from '../../config/db';
+import { requireSessionMember } from '../../middleware/authorization';
 
 export const exportRoutes = Router();
 
@@ -33,8 +34,8 @@ function renderMarkdown(
  * @query {string} [format=json] — `md` liefert Markdown statt JSON.
  * @returns {200} Export-Objekt · {404} Session nicht gefunden
  */
-// TODO(N1): später Mitgliedschaft prüfen (requireSessionMember), sobald N1 gemerged ist.
-exportRoutes.get('/sessions/:id/export', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+// N1: nur Mitglieder dürfen den Session-Export ziehen (/me/export bleibt nutzer-eigen, ohne Session-Bezug).
+exportRoutes.get('/sessions/:id/export', requireSessionMember, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const { id } = req.params;
     const session = await db.query(

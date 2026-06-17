@@ -163,14 +163,21 @@ sessionRoutes.get('/:id/reviews', requireSessionMember, async (req: Request, res
   }
 });
 
-// POST /sessions/:id/members — Mitglied hinzufügen (nur Owner, ein Query statt zwei)
+// POST /sessions/:id/members — Mitglied hinzufügen (nur Owner). Optionale Rolle: member|reviewer|viewer.
+const ASSIGNABLE_ROLES = ['member', 'reviewer', 'viewer'] as const;
 sessionRoutes.post('/:id/members', async (req: Request, res: Response) => {
   const { id } = req.params;
   const requestingUserId = req.user!.id;
-  const { userId } = req.body;
+  const { userId, role } = req.body;
 
   if (!userId || typeof userId !== 'string' || userId.trim().length === 0) {
     res.status(400).json({ error: { message: 'userId ist ein Pflichtfeld', status: 400 } });
+    return;
+  }
+  // Rolle optional; 'owner' wird hier bewusst nicht vergeben (entsteht nur beim Anlegen).
+  const assignedRole = role ?? 'member';
+  if (!ASSIGNABLE_ROLES.includes(assignedRole)) {
+    res.status(400).json({ error: { message: `role muss eine von ${ASSIGNABLE_ROLES.join('|')} sein`, status: 400 } });
     return;
   }
 
@@ -180,9 +187,11 @@ sessionRoutes.post('/:id/members', async (req: Request, res: Response) => {
       return;
     }
 
+    // Upsert: vorhandenes Mitglied bekommt ggf. die neue Rolle (z.B. member -> reviewer).
     await db.query(
-      `INSERT INTO session_members (session_id, user_id, role) VALUES ($1, $2, 'member') ON CONFLICT DO NOTHING`,
-      [id, userId]
+      `INSERT INTO session_members (session_id, user_id, role) VALUES ($1, $2, $3)
+       ON CONFLICT (session_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
+      [id, userId, assignedRole]
     );
     res.status(204).send();
   } catch (err) {

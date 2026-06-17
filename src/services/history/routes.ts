@@ -1,6 +1,6 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { createVersion, getDiff, getHistory, getVersion } from './history.service';
-import { requireSessionMember } from '../../middleware/authorization';
+import { requireSessionMember, requireModelEditor } from '../../middleware/authorization';
 
 export const historyRoutes = Router();
 
@@ -75,7 +75,7 @@ historyRoutes.get('/sessions/:id/history/:version', requireSessionMember, async 
     }
 });
 
-historyRoutes.post('/sessions/:id/history', requireSessionMember, async (req: Request, res: Response, next: NextFunction) => {
+historyRoutes.post('/sessions/:id/history', requireModelEditor, async (req: Request, res: Response, next: NextFunction) => {
     const sessionId = req.params.id;
     const content: string = typeof req.body.content === 'string' ? req.body.content : '';
 

@@ -1,10 +1,11 @@
 // Punkt 3 — Nachlesbarer Change-Feed: Lese-Endpunkt (rein additiv).
 import { Router, Request, Response, NextFunction } from 'express';
 import { getChanges, getLastVisit } from './changelog.service';
+import { requireSessionMember } from '../../middleware/authorization';
 
 export const changelogRoutes = Router();
 
-// TODO(N1): Mitgliedschaft prüfen (requireRole), sobald N1 gemerged ist.
+// N1: nur Mitglieder der Session dürfen den Change-Feed lesen.
 
 /**
  * @route GET /api/sessions/:id/changes
@@ -13,7 +14,7 @@ export const changelogRoutes = Router();
  * @query {int}    [limit=50] [offset=0]
  * @desc  Persistente Schicht-2-Änderungen (ChangeRecord-Form), neueste zuerst.
  */
-changelogRoutes.get('/sessions/:id/changes', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+changelogRoutes.get('/sessions/:id/changes', requireSessionMember, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const { id } = req.params;
 
