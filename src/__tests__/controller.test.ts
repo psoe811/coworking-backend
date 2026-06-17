@@ -16,6 +16,7 @@ import { redis } from '../config/redis';
 import { db } from '../config/db';
 import { setPersistence } from 'y-websocket/bin/utils';
 import * as Y from 'yjs';
+import { createVersion } from '../services/history/history.service';
 
 const SESSION_A = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const SESSION_B = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -275,7 +276,6 @@ describe('N4 — WebSocket Controller', () => {
 
       it('erstellt einen Versionseintrag beim Disconnect', async () => {
         (db.query as jest.Mock).mockResolvedValue({ rows: [] });
-        const { createVersion } = require('../services/history/history.service');
 
         const ydoc = new Y.Doc();
         await writeStateHandler(SESSION_P, ydoc);
