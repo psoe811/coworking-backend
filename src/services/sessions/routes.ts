@@ -4,6 +4,7 @@ import { db } from '../../config/db';
 import { redis } from '../../config/redis';
 import { logger } from '../../config/logger';
 import { getReviewCommentsBatch } from '../comments/comments.repository';
+import { checkSessionOwner, requireSessionMember } from '../../middleware/authorization';
 
 export const sessionRoutes = Router();
 
@@ -35,6 +36,11 @@ sessionRoutes.post('/', async (req: Request, res: Response) => {
       [session.id]
     );
 
+    await client.query(
+      `INSERT INTO session_members (session_id, user_id, role) VALUES ($1, $2, 'owner')`,
+      [session.id, created_by]
+    );
+
     await client.query('COMMIT');
     logger.info({ sessionId: session.id }, '[Sessions] Neue Session erstellt');
 
@@ -54,7 +60,7 @@ sessionRoutes.post('/', async (req: Request, res: Response) => {
 });
 
 // GET /sessions/:id — Session abrufen
-sessionRoutes.get('/:id', async (req: Request, res: Response) => {
+sessionRoutes.get('/:id', requireSessionMember, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
 
@@ -101,7 +107,7 @@ sessionRoutes.get('/:id', async (req: Request, res: Response) => {
 
 // DELETE /sessions/:id — Session löschen (nur der Ersteller)
 // Löscht automatisch via ON DELETE CASCADE: Dokument, Kommentare, Reviews, History
-sessionRoutes.delete('/:id', async (req: Request, res: Response) => {
+sessionRoutes.delete('/:id', requireSessionMember, async (req: Request, res: Response) => {
   const { id } = req.params;
   const requestingUserId = req.user!.id;
 
@@ -132,7 +138,7 @@ sessionRoutes.delete('/:id', async (req: Request, res: Response) => {
 });
 
 // GET /api/sessions/:id/reviews — Reviews der Session inkl. Kommentare (M23)
-sessionRoutes.get('/:id/reviews', async (req: Request, res: Response) => {
+sessionRoutes.get('/:id/reviews', requireSessionMember, async (req: Request, res: Response) => {
   const { id } = req.params;
   try {
     const result = await db.query(
@@ -154,5 +160,73 @@ sessionRoutes.get('/:id/reviews', async (req: Request, res: Response) => {
   } catch (err) {
     logger.error({ err }, '[Sessions] Reviews laden Fehler');
     res.status(500).json({ error: { message: 'Reviews konnten nicht geladen werden', status: 500 } });
+  }
+});
+
+// POST /sessions/:id/members — Mitglied hinzufügen (nur Owner, ein Query statt zwei)
+sessionRoutes.post('/:id/members', async (req: Request, res: Response) => {
+  const { id } = req.params;
+  const requestingUserId = req.user!.id;
+  const { userId } = req.body;
+
+  if (!userId || typeof userId !== 'string' || userId.trim().length === 0) {
+    res.status(400).json({ error: { message: 'userId ist ein Pflichtfeld', status: 400 } });
+    return;
+  }
+
+  try {
+    if (!await checkSessionOwner(requestingUserId, id)) {
+      res.status(403).json({ error: { message: 'Nur der Owner darf Mitglieder hinzufügen', status: 403 } });
+      return;
+    }
+
+    await db.query(
+      `INSERT INTO session_members (session_id, user_id, role) VALUES ($1, $2, 'member') ON CONFLICT DO NOTHING`,
+      [id, userId]
+    );
+    res.status(204).send();
+  } catch (err) {
+    logger.error({ err, sessionId: id }, '[Sessions] Mitglied hinzufügen Fehler');
+    res.status(500).json({ error: { message: 'Mitglied konnte nicht hinzugefügt werden', status: 500 } });
+  }
+});
+
+// DELETE /sessions/:id/members/:userId — Mitglied entfernen (nur Owner, ein Query statt zwei)
+sessionRoutes.delete('/:id/members/:userId', async (req: Request, res: Response) => {
+  const { id, userId } = req.params;
+  const requestingUserId = req.user!.id;
+
+  try {
+    if (!await checkSessionOwner(requestingUserId, id)) {
+      res.status(403).json({ error: { message: 'Nur der Owner darf Mitglieder entfernen', status: 403 } });
+      return;
+    }
+
+    if (userId === requestingUserId) {
+      res.status(400).json({ error: { message: 'Owner kann sich nicht selbst entfernen', status: 400 } });
+      return;
+    }
+
+    const memberCheck = await db.query(
+      `SELECT role FROM session_members WHERE session_id = $1 AND user_id = $2`,
+      [id, userId]
+    );
+    if (memberCheck.rows.length === 0) {
+      res.status(404).json({ error: { message: 'Mitglied nicht gefunden', status: 404 } });
+      return;
+    }
+    if (memberCheck.rows[0].role === 'owner') {
+      res.status(403).json({ error: { message: 'Owner kann nicht entfernt werden', status: 403 } });
+      return;
+    }
+
+    await db.query(
+      `DELETE FROM session_members WHERE session_id = $1 AND user_id = $2`,
+      [id, userId]
+    );
+    res.status(204).send();
+  } catch (err) {
+    logger.error({ err, sessionId: id }, '[Sessions] Mitglied entfernen Fehler');
+    res.status(500).json({ error: { message: 'Mitglied konnte nicht entfernt werden', status: 500 } });
   }
 });

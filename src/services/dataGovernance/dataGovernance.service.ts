@@ -40,6 +40,7 @@ export interface AnonymizeResult {
   history: number;
   notifications_deleted: number;
   session_views_deleted: number;
+  session_members_deleted: number;
 }
 
 export async function anonymizeUser(userId: string, placeholder: string = ANON_PLACEHOLDER): Promise<AnonymizeResult> {
@@ -59,18 +60,20 @@ export async function anonymizeUser(userId: string, placeholder: string = ANON_P
     const history           = await client.query(`UPDATE history SET author_id = $2 WHERE author_id = $1`, [userId, placeholder]);
     const notifications     = await client.query(`DELETE FROM notifications WHERE user_id = $1`, [userId]);
     const sessionViews      = await client.query(`DELETE FROM session_views WHERE user_id = $1`, [userId]);
+    const sessionMembers    = await client.query(`DELETE FROM session_members WHERE user_id = $1`, [userId]);
 
     await client.query('COMMIT');
 
     const result: AnonymizeResult = {
-      sessions:               sessions.rowCount ?? 0,
-      comments:               comments.rowCount ?? 0,
-      comments_resolved:      commentsResolved.rowCount ?? 0,
-      reviews_requester:      reviewsRequester.rowCount ?? 0,
-      reviews_reviewer:       reviewsReviewer.rowCount ?? 0,
-      history:                history.rowCount ?? 0,
-      notifications_deleted:  notifications.rowCount ?? 0,
-      session_views_deleted:  sessionViews.rowCount ?? 0,
+      sessions:                sessions.rowCount ?? 0,
+      comments:                comments.rowCount ?? 0,
+      comments_resolved:       commentsResolved.rowCount ?? 0,
+      reviews_requester:       reviewsRequester.rowCount ?? 0,
+      reviews_reviewer:        reviewsReviewer.rowCount ?? 0,
+      history:                 history.rowCount ?? 0,
+      notifications_deleted:   notifications.rowCount ?? 0,
+      session_views_deleted:   sessionViews.rowCount ?? 0,
+      session_members_deleted: sessionMembers.rowCount ?? 0,
     };
     logger.info({ userId, result }, '[M21] DSGVO-Anonymisierung abgeschlossen');
     return result;

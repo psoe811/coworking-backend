@@ -3,6 +3,7 @@
 import { Request, Response, Router } from 'express';
 import { logger } from '../../config/logger';
 import { buildDigest, countUnread, getSinceLastVisit, listNotifications, markAllRead, markNotificationRead, markSessionSeen } from './notification.service';
+import { requireSessionMember } from '../../middleware/authorization';
 
 export const notificationRoutes = Router();
 
@@ -76,7 +77,7 @@ notificationRoutes.post('/notifications/read-all', async (req: Request, res: Res
  * @desc    Markiert die Session als "jetzt gesehen" (Basis für "seit deinem letzten Besuch").
  * @returns {204} ok | {404} Session nicht gefunden
  */
-notificationRoutes.post('/sessions/:id/seen', async (req: Request, res: Response) => {
+notificationRoutes.post('/sessions/:id/seen', requireSessionMember, async (req: Request, res: Response) => {
   const userId = req.user!.id;
   try {
     await markSessionSeen(userId, req.params.id);
@@ -96,7 +97,7 @@ notificationRoutes.post('/sessions/:id/seen', async (req: Request, res: Response
  * @desc    Zähler dessen, was seit dem letzten Besuch von anderen passiert ist.
  * @returns {200} { last_seen_at, new_comments, new_versions, new_reviews }
  */
-notificationRoutes.get('/sessions/:id/since-last-visit', async (req: Request, res: Response) => {
+notificationRoutes.get('/sessions/:id/since-last-visit', requireSessionMember, async (req: Request, res: Response) => {
   const userId = req.user!.id;
   try {
     res.json(await getSinceLastVisit(userId, req.params.id));
