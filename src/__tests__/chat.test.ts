@@ -11,7 +11,7 @@ jest.mock('../config/redis', () => ({
     del: jest.fn().mockResolvedValue(1),
     getBuffer: jest.fn().mockResolvedValue(null),
     scan: jest.fn().mockResolvedValue(['0', []]),
-    sadd: jest.fn(), srem: jest.fn(), smembers: jest.fn().mockResolvedValue([]), ping: jest.fn(),
+    ping: jest.fn(),
   },
   connectRedis: jest.fn().mockResolvedValue(undefined),
   subscriber: { subscribe: jest.fn().mockResolvedValue(undefined), on: jest.fn(), unsubscribe: jest.fn() },

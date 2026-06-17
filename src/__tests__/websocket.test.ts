@@ -24,9 +24,6 @@ jest.mock('../config/db', () => ({
 // Redis-Methoden werden ersetzt — wir wollen nur prüfen ob sie korrekt aufgerufen werden.
 jest.mock('../config/redis', () => ({
   redis: {
-    sadd: jest.fn().mockResolvedValue(1),
-    srem: jest.fn().mockResolvedValue(1),
-    smembers: jest.fn().mockResolvedValue([]),
     publish: jest.fn().mockResolvedValue(1),
     set: jest.fn().mockResolvedValue('OK'),
     del: jest.fn().mockResolvedValue(1),
@@ -66,12 +63,6 @@ describe('M5 — WebSocket Server', () => {
   // Nach allen Tests: Server sauber schließen, damit kein Port blockiert bleibt.
   afterAll((done) => {
     server.close(done);
-  });
-
-  // Mock-Implementierungen vor jedem Test zurücksetzen, damit sich Tests nicht gegenseitig beeinflussen.
-  beforeEach(() => {
-    (redis.sadd as jest.Mock).mockResolvedValue(1);
-    (redis.srem as jest.Mock).mockResolvedValue(1);
   });
 
   // Basistest: Der Server muss WebSocket-Verbindungen auf /sync/:sessionId annehmen.

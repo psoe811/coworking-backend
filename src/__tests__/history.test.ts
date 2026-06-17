@@ -24,7 +24,7 @@ jest.mock('../config/db', () => {
 });
 
 jest.mock('../config/redis', () => ({
-  redis: { sadd: jest.fn().mockResolvedValue(1), srem: jest.fn().mockResolvedValue(1) },
+  redis: {},
   connectRedis: jest.fn().mockResolvedValue(undefined),
   subscriber: { on: jest.fn() },
 }));

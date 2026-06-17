@@ -23,9 +23,6 @@ jest.mock('../config/db', () => {
 jest.mock('../config/redis', () => ({
   redis: {
     ping: jest.fn(),
-    smembers: jest.fn().mockResolvedValue([]),
-    sadd: jest.fn().mockResolvedValue(1),
-    srem: jest.fn().mockResolvedValue(1),
     del: jest.fn().mockResolvedValue(1),
     publish: jest.fn().mockResolvedValue(1),
   },

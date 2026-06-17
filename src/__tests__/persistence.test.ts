@@ -23,8 +23,6 @@ jest.mock('../config/db', () => {
 
 jest.mock('../config/redis', () => ({
   redis: {
-    sadd:      jest.fn().mockResolvedValue(1),
-    srem:      jest.fn().mockResolvedValue(1),
     getBuffer: jest.fn().mockResolvedValue(null), // kein Cache-Treffer per Default
     set:       jest.fn().mockResolvedValue('OK'),
   },

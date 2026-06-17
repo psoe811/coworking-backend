@@ -21,9 +21,6 @@ jest.mock('../config/db', () => {
 // redis-Methoden werden ersetzt, damit keine echte Redis-Verbindung nötig ist.
 jest.mock('../config/redis', () => ({
   redis: {
-    smembers: jest.fn(),
-    sadd: jest.fn().mockResolvedValue(1),
-    srem: jest.fn().mockResolvedValue(1),
     del: jest.fn().mockResolvedValue(1),
     set: jest.fn().mockResolvedValue('OK'),
     scan: jest.fn().mockResolvedValue(['0', []]),

@@ -8,6 +8,7 @@ import { logger } from '../../config/logger';
 import * as Y from 'yjs';
 import { createVersion, pruneAutoVersions } from '../history/history.service';
 import { onTextChange, onAwareness, resetSession, User } from '../collaboration/changeTracker';
+import { UUID_REGEX } from '../../utils/validation';
 
 const sessionConnections = new Map<string, Set<WebSocket>>();
 // Verbindung (Yjs-Transaktions-origin) → userId, damit die Awareness den Auslöser einer Änderung kennt.
@@ -188,9 +189,8 @@ export function setupWebSocketServer(server: Server): void {
     }
 
     const sessionId = request.url.replace(/\/sync\/([^?]*).*/, '$1');
-    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-    if (!uuidRegex.test(sessionId)) {
+    if (!UUID_REGEX.test(sessionId)) {
       logger.warn({ sessionId }, '[WS] Ungültige Session-ID — abgelehnt');
       socket.destroy();
       return;
