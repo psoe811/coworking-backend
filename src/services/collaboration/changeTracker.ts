@@ -1,121 +1,241 @@
-// WP1 — Change/Conflict-Awareness (Schicht 2): beobachtet Yjs-Updates und erzeugt
-// Awareness-Events. ADVISORY — ändert den Merge nie. Konzept: documents/Change-und-Conflict-Awareness_Konzept.md
+// Change/Conflict-Awareness (Schicht 2): beobachtet Yjs-Textänderungen + Awareness und erzeugt
+// Awareness-Events nach den Regeln A (proaktiver Overlap), B (Edit-vs-Delete), C (gleiche SQL-Anweisung).
+// ADVISORY — ändert den Merge nie. Konzept: documents/Change-und-Conflict-Awareness_Konzept.md,
+// Ausbauplan: documents/Change-Awareness_Ausbauplan-und-Schicht3.md
 //
-// onUpdate() GIBT die Events ZURÜCK (kein Import von controller → kein Zirkelimport);
-// der Aufrufer (controller) broadcastet sie. Die reine Logik (evaluateDeletion) ist isoliert testbar.
+// Die Adapter (onTextChange/onAwareness) GEBEN Events ZURÜCK (kein controller-Import → kein Zirkelimport);
+// die reinen Regel-Funktionen (evaluateDeletion/evaluateOverlap/evaluateStatementConflict) sind isoliert testbar.
 import type * as Y from 'yjs';
 import { ChangeRecord, AwarenessEvent, AWARENESS_EVENT } from './awareness.types';
 
 const FRESH_MS = Number(process.env.AWARENESS_FRESH_MS ?? 45_000);
 const FEED_THROTTLE_MS = Number(process.env.AWARENESS_FEED_MS ?? 2_000);
+const OVERLAP_THROTTLE_MS = Number(process.env.AWARENESS_OVERLAP_MS ?? 3_000);
 
-// sessionId → (Yjs-ClientID → letzter Schreib-Zeitpunkt in ms). „frisch" = innerhalb FRESH_MS.
-const recentWrites = new Map<string, Map<number, number>>();
-// sessionId → letzter Feed-Zeitpunkt (Drosselung).
-const lastFeed = new Map<string, number>();
+export interface User { userId: string; name?: string }
+type ConflictPayload = Extract<AwarenessEvent, { type: 'semantic_conflict' }>['payload'];
 
-export interface DeletedAuthor {
-  clientId: number;
-  length: number;
+interface SessionState {
+  recent: Map<number, number>; // Yjs-ClientID des Autors → letzter Schreibzeitpunkt (ms) — „frisch"
+  lastFeed: number;
+  lastOverlap: number;
+  stmtEditors: Map<number, { userId: string; at: number }>; // SQL-Anweisungs-Index → letzter Bearbeiter (Regel C)
+  lastText: string; // Dokumentstand vor der aktuellen Änderung — für how.before (gelöschter Text)
+}
+const sessions = new Map<string, SessionState>();
+function state(sessionId: string): SessionState {
+  let s = sessions.get(sessionId);
+  if (!s) {
+    s = { recent: new Map(), lastFeed: 0, lastOverlap: 0, stmtEditors: new Map(), lastText: '' };
+    sessions.set(sessionId, s);
+  }
+  return s;
 }
 
-// ── Reiner Kern (Regel B): Ist eine Löschung eine semantische Kollision? ──────
-// Kollision = jemand löscht *frischen* Inhalt eines *anderen* Clients.
-// „aktiv" wird über „frisch" approximiert (wer kürzlich schrieb, gilt als aktiv) — v1.
+// Kontext, den der Aufrufer (controller) aus conn→userId und der Awareness liefert.
+export interface ChangeContext {
+  actorUserId: string | null;            // wer diese Änderung ausgelöst hat (aus tr.origin/conn)
+  authorOf: (yjsClientId: number) => User; // Autor-Auflösung (Awareness → echter Nutzer, sonst ClientID)
+}
+
+// ── Regel B (rein): Edit-vs-Delete — jemand löscht *frischen* Inhalt eines *anderen*. ─────────
+export interface Deletion { authorClientId: number; length: number; index: number; text: string }
 export function evaluateDeletion(input: {
   sessionId: string;
-  deleterClientId: number | null;
-  deletedAuthors: DeletedAuthor[];
-  now: number;
+  actorUserId: string | null;
+  deletions: Deletion[];
+  authorOf: (c: number) => User;
   recent: Map<number, number>;
+  now: number;
   freshMs?: number;
-}): Extract<AwarenessEvent, { type: 'semantic_conflict' }>['payload'] | null {
+}): ConflictPayload | null {
   const fresh = input.freshMs ?? FRESH_MS;
-  for (const author of input.deletedAuthors) {
-    if (input.deleterClientId !== null && author.clientId === input.deleterClientId) continue; // eigene Löschung
-    const last = input.recent.get(author.clientId);
+  for (const d of input.deletions) {
+    const victim = input.authorOf(d.authorClientId);
+    if (input.actorUserId && victim.userId === input.actorUserId) continue; // eigene Löschung
+    const last = input.recent.get(d.authorClientId);
     if (last === undefined || input.now - last > fresh) continue; // nicht frisch ⇒ nicht aktiv
     return {
       sessionId: input.sessionId,
-      who: { userId: input.deleterClientId !== null ? String(input.deleterClientId) : 'unbekannt' },
+      who: { userId: input.actorUserId ?? 'unbekannt' },
       what: 'delete',
-      where: { index: 0, length: author.length },
+      where: { index: d.index, length: d.length },
+      how: { before: d.text, after: '' },
       when: new Date(input.now).toISOString(),
       severity: 'warning',
-      victim: { userId: String(author.clientId) },
+      victim,
     };
   }
   return null;
 }
 
-// ── Yjs-Hilfen ────────────────────────────────────────────────────────────────
-// Autoren des in dieser Transaktion gelöschten Inhalts (aus deleteSet).
-export function deletedAuthorsFromTransaction(tr: Y.Transaction): DeletedAuthor[] {
-  const out: DeletedAuthor[] = [];
-  tr.deleteSet.clients.forEach((ranges, client) => {
-    const length = ranges.reduce((sum, r) => sum + r.len, 0);
-    if (length > 0) out.push({ clientId: client, length });
-  });
-  return out;
+// ── Regel A (rein): proaktiver Overlap zweier Cursor-Bereiche verschiedener Nutzer. ──────────
+export function evaluateOverlap(
+  a: { userId: string; name?: string; range: [number, number] },
+  b: { userId: string; name?: string; range: [number, number] },
+  sessionId: string,
+  now: number,
+): ConflictPayload | null {
+  if (a.userId === b.userId) return null;
+  const lo = Math.max(Math.min(...a.range), Math.min(...b.range));
+  const hi = Math.min(Math.max(...a.range), Math.max(...b.range));
+  if (lo > hi) return null; // kein Overlap
+  return {
+    sessionId,
+    who: { userId: b.userId, name: b.name },
+    what: 'format',
+    where: { index: lo, length: hi - lo },
+    when: new Date(now).toISOString(),
+    severity: 'info',
+    victim: { userId: a.userId, name: a.name },
+  };
 }
 
-// Bester-Versuch: der Client, der in dieser Transaktion am meisten fortschritt = der Auslöser (v1-Heuristik).
-function deleterFromTransaction(tr: Y.Transaction): number | null {
-  let deleter: number | null = null;
-  let maxAdvance = 0;
-  tr.afterState.forEach((clock, client) => {
-    const advance = clock - (tr.beforeState.get(client) ?? 0);
-    if (advance > maxAdvance) {
-      maxAdvance = advance;
-      deleter = client;
+// ── Regel C (rein): gleichzeitige Änderung *derselben SQL-Anweisung* durch verschiedene Nutzer. ─
+export function evaluateStatementConflict(input: {
+  sessionId: string;
+  stmtIndex: number;
+  editorUserId: string;
+  previous: { userId: string; at: number } | undefined;
+  now: number;
+  freshMs?: number;
+}): ConflictPayload | null {
+  const fresh = input.freshMs ?? FRESH_MS;
+  const p = input.previous;
+  if (!p || p.userId === input.editorUserId || input.now - p.at > fresh) return null;
+  return {
+    sessionId: input.sessionId,
+    who: { userId: input.editorUserId },
+    what: 'format',
+    where: { index: input.stmtIndex, length: 0 },
+    when: new Date(input.now).toISOString(),
+    severity: 'info',
+    victim: { userId: p.userId },
+  };
+}
+
+// ── Yjs-Hilfen ────────────────────────────────────────────────────────────────
+// In welcher „Anweisung" (durch ; oder Zeilenumbruch getrennt) liegt charIndex?
+export function statementIndexAt(text: string, charIndex: number): number {
+  return text.slice(0, Math.max(0, charIndex)).split(/[;\n]/).length - 1;
+}
+
+interface ExtractResult { deletions: Deletion[]; primaryIndex: number; isInsert: boolean }
+function extractFromTextEvent(event: Y.YTextEvent, prevText: string): ExtractResult {
+  // Position/Art der Änderung aus dem high-level Delta (retain verschiebt den Index).
+  let index = 0;
+  let primaryIndex = 0;
+  let found = false;
+  let isInsert = false;
+  for (const op of event.changes.delta) {
+    if (op.retain != null) {
+      index += op.retain;
+    } else if (op.insert != null) {
+      if (!found) { primaryIndex = index; found = true; isInsert = true; }
+      index += typeof op.insert === 'string' ? op.insert.length : 1;
+    } else if (op.delete != null) {
+      if (!found) { primaryIndex = index; found = true; }
+    }
+  }
+
+  // Autor + Umfang der gelöschten Inhalte aus dem DeleteSet der Transaktion.
+  // (event.changes.deleted ist bei .observe() leer; das DeleteSet trägt die ClientID des *Autors*
+  //  der gelöschten Items — genau das Opfer, das Regel B braucht.) Der gelöschte Text wird aus dem
+  //  Dokumentstand *vor* der Änderung rekonstruiert.
+  const deletions: Deletion[] = [];
+  const ds = (event.transaction as unknown as { deleteSet?: { clients?: Map<number, Array<{ len: number }>> } }).deleteSet;
+  ds?.clients?.forEach((ranges, client) => {
+    let len = 0;
+    ranges.forEach((r) => { len += r.len; });
+    if (len > 0) {
+      deletions.push({ authorClientId: client, length: len, index: primaryIndex, text: prevText.slice(primaryIndex, primaryIndex + len) });
     }
   });
-  return deleter;
+  return { deletions, primaryIndex, isInsert };
 }
 
-// ── Live-Adapter: am Server-Y.Doc-Update aufrufen. Gibt zu broadcastende Events zurück; wirft nie. ──
-export function onUpdate(sessionId: string, tr: Y.Transaction, now: number = Date.now()): AwarenessEvent[] {
+// ── Adapter B+C: an ydoc.getText('content').observe(...) hängen. Gibt Events zurück; wirft nie. ─
+export function onTextChange(sessionId: string, event: Y.YTextEvent, ctx: ChangeContext, now: number = Date.now()): AwarenessEvent[] {
   const events: AwarenessEvent[] = [];
   try {
-    let recent = recentWrites.get(sessionId);
-    if (!recent) {
-      recent = new Map();
-      recentWrites.set(sessionId, recent);
-    }
-    // Schreibende Clients als „frisch" markieren.
-    tr.afterState.forEach((clock, client) => {
-      if (clock > (tr.beforeState.get(client) ?? 0)) recent!.set(client, now);
+    const s = state(sessionId);
+    const prevText = s.lastText;
+
+    // Schreibende Autoren als „frisch" merken: jede ClientID, deren Clock in dieser Transaktion
+    // fortgeschritten ist (event.changes.added ist bei .observe() leer; afterState/beforeState sind verlässlich).
+    const before = event.transaction.beforeState;
+    event.transaction.afterState.forEach((clock, client) => {
+      if ((before.get(client) ?? 0) < clock) s.recent.set(client, now);
     });
 
-    const deleter = deleterFromTransaction(tr);
-    const deletedAuthors = deletedAuthorsFromTransaction(tr);
+    const { deletions, primaryIndex, isInsert } = extractFromTextEvent(event, prevText);
 
-    // Aktives Flag: semantische Kollision.
-    if (deletedAuthors.length > 0) {
-      const conflict = evaluateDeletion({ sessionId, deleterClientId: deleter, deletedAuthors, now, recent });
+    // Regel B: Edit-vs-Delete.
+    if (deletions.length > 0) {
+      const conflict = evaluateDeletion({ sessionId, actorUserId: ctx.actorUserId, deletions, authorOf: ctx.authorOf, recent: s.recent, now });
       if (conflict) events.push({ type: AWARENESS_EVENT.conflict, payload: conflict });
     }
 
-    // Passiver Feed (gedrosselt).
-    if (now - (lastFeed.get(sessionId) ?? 0) >= FEED_THROTTLE_MS) {
-      lastFeed.set(sessionId, now);
+    // Regel C: gleiche SQL-Anweisung.
+    if (ctx.actorUserId) {
+      const text = event.target.toString();
+      const stmt = statementIndexAt(text, primaryIndex);
+      const cConflict = evaluateStatementConflict({ sessionId, stmtIndex: stmt, editorUserId: ctx.actorUserId, previous: s.stmtEditors.get(stmt), now });
+      if (cConflict) events.push({ type: AWARENESS_EVENT.conflict, payload: cConflict });
+      s.stmtEditors.set(stmt, { userId: ctx.actorUserId, at: now });
+    }
+
+    // Passiver Feed (gedrosselt; die erste Änderung einer Session geht immer durch).
+    if (s.lastFeed === 0 || now - s.lastFeed >= FEED_THROTTLE_MS) {
+      s.lastFeed = now;
       const record: ChangeRecord = {
         sessionId,
-        who: { userId: deleter !== null ? String(deleter) : 'unbekannt' },
-        what: deletedAuthors.length > 0 ? 'delete' : 'insert',
-        where: { index: 0, length: deletedAuthors.reduce((s, a) => s + a.length, 0) },
+        who: { userId: ctx.actorUserId ?? 'unbekannt' },
+        what: deletions.length > 0 ? 'delete' : isInsert ? 'insert' : 'format',
+        where: { index: primaryIndex, length: deletions.reduce((sum, d) => sum + d.length, 0) },
         when: new Date(now).toISOString(),
       };
       events.push({ type: AWARENESS_EVENT.change, payload: record });
     }
+
+    s.lastText = event.target.toString(); // Stand für die nächste how.before-Rekonstruktion
   } catch {
     // Awareness darf den Sync niemals stören.
   }
   return events;
 }
 
-// Test-Helfer: internen Zustand zurücksetzen.
+// ── Adapter A: an awareness.on('update', ...) hängen. Gibt Overlap-Hinweise zurück; gedrosselt. ─
+export function onAwareness(sessionId: string, states: Map<number, unknown>, now: number = Date.now()): AwarenessEvent[] {
+  const events: AwarenessEvent[] = [];
+  try {
+    const s = state(sessionId);
+    if (now - s.lastOverlap < OVERLAP_THROTTLE_MS) return events;
+
+    const cursors: { userId: string; name?: string; range: [number, number] }[] = [];
+    states.forEach((st) => {
+      const u = (st as { user?: { id?: string; name?: string }; cursor?: { anchor: number; head: number } });
+      if (u?.user?.id && u.cursor) cursors.push({ userId: String(u.user.id), name: u.user.name, range: [u.cursor.anchor, u.cursor.head] });
+    });
+    for (let i = 0; i < cursors.length; i++) {
+      for (let j = i + 1; j < cursors.length; j++) {
+        const c = evaluateOverlap(cursors[i], cursors[j], sessionId, now);
+        if (c) events.push({ type: AWARENESS_EVENT.conflict, payload: c });
+      }
+    }
+    if (events.length > 0) s.lastOverlap = now;
+  } catch {
+    // defensiv
+  }
+  return events;
+}
+
+// Räumt den Zustand einer beendeten Session auf (gegen Memory-Wachstum).
+export function resetSession(sessionId: string): void {
+  sessions.delete(sessionId);
+}
+
+// Test-Helfer.
 export function _resetTracker(): void {
-  recentWrites.clear();
-  lastFeed.clear();
+  sessions.clear();
 }

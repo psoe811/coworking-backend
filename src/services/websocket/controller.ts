@@ -7,9 +7,18 @@ import { validateToken } from '../../middleware/auth';
 import { logger } from '../../config/logger';
 import * as Y from 'yjs';
 import { createVersion, pruneAutoVersions } from '../history/history.service';
-import { onUpdate } from '../collaboration/changeTracker';
+import { onTextChange, onAwareness, resetSession, User } from '../collaboration/changeTracker';
 
 const sessionConnections = new Map<string, Set<WebSocket>>();
+// Verbindung (Yjs-Transaktions-origin) → userId, damit die Awareness den Auslöser einer Änderung kennt.
+const connUsers = new Map<unknown, string>();
+
+// Autor-Auflösung für Schicht 2: Yjs-ClientID → echter Nutzer (aus der Awareness), sonst die ClientID als Fallback.
+function authorOf(ydoc: Y.Doc, yjsClientId: number): User {
+  const aw = (ydoc as unknown as { awareness?: { getStates?: () => Map<number, { user?: { id?: string; name?: string } }> } }).awareness;
+  const user = aw?.getStates?.().get(yjsClientId)?.user;
+  return user?.id ? { userId: String(user.id), name: user.name } : { userId: String(yjsClientId) };
+}
 const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let wss: WebSocketServer | null = null;
 
@@ -81,15 +90,24 @@ setPersistence({
     if (docsWithSaveListener.has(ydoc)) return;
     docsWithSaveListener.add(ydoc);
 
-    // Change/Conflict-Awareness (Schicht 2) — beobachtet jede Änderung, sendet Awareness-Events (advisory).
+    // Change/Conflict-Awareness (Schicht 2) — Regel B+C über den Text-Delta, Regel A über die Awareness.
     // Vollständig defensiv: Awareness darf den Sync/Save niemals stören.
-    ydoc.on('update', (_u: Uint8Array, _o: unknown, _d: Y.Doc, tr: Y.Transaction) => {
+    ydoc.getText('content').observe((event) => {
       try {
-        for (const event of onUpdate(sessionId, tr)) broadcastToSession(sessionId, event);
+        const ctx = { actorUserId: connUsers.get(event.transaction.origin) ?? null, authorOf: (c: number) => authorOf(ydoc, c) };
+        for (const ev of onTextChange(sessionId, event, ctx)) broadcastToSession(sessionId, ev);
       } catch (err) {
-        logger.error({ err, sessionId }, '[Awareness] Listener-Fehler (ignoriert)');
+        logger.error({ err, sessionId }, '[Awareness] text-observe Fehler (ignoriert)');
       }
     });
+    const awareness = (ydoc as unknown as { awareness?: { on?: (e: string, cb: () => void) => void; getStates?: () => Map<number, unknown> } }).awareness;
+    if (awareness?.on && awareness.getStates) {
+      awareness.on('update', () => {
+        try {
+          for (const ev of onAwareness(sessionId, awareness.getStates!())) broadcastToSession(sessionId, ev);
+        } catch { /* defensiv */ }
+      });
+    }
 
     ydoc.on('update', () => {
       const existing = saveTimers.get(sessionId);
@@ -233,6 +251,7 @@ export function setupWebSocketServer(server: Server): void {
       return;
     }
     userConnections.set(userId, openForUser + 1);
+    connUsers.set(ws, userId); // für Schicht 2: Auslöser einer Änderung (tr.origin) auflösen
 
     const connId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const presenceKey = `presence:${sessionId}:${userId}:${connId}`;
@@ -266,6 +285,7 @@ export function setupWebSocketServer(server: Server): void {
       else userConnections.set(userId, left);
 
       clearInterval(heartbeat);
+      connUsers.delete(ws);
       redis.del(presenceKey)
         .then(() => logger.info({ sessionId, userId, connId }, '[Presence] Key gelöscht'))
         .catch((err) => logger.error({ err, sessionId }, '[Presence] Key löschen Fehler'));
@@ -279,6 +299,7 @@ export function setupWebSocketServer(server: Server): void {
           saveTimers.delete(sessionId);
         }
         sessionConnections.delete(sessionId);
+        resetSession(sessionId); // Schicht-2-Zustand der Session aufräumen
         // Pub/Sub-Kanal abbestellen
         subscriber.unsubscribe(`session:${sessionId}:events`)
           .catch((err) => logger.error({ err, sessionId }, '[Pub/Sub] Unsubscribe Fehler'));
