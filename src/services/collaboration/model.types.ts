@@ -1,0 +1,75 @@
+// Vertrag (D1) — Form des GETEILTEN Modell-Dokuments für das Modellierungstool (M11).
+//
+// Liegt NEBEN getText('content') (SQL-Editor) im selben Y.Doc. Dadurch wird das Modell
+// vom bestehenden y-websocket-Sync UND der Persistenz (Y.encodeStateAsUpdate speichert das
+// ganze Doc) automatisch mitsynchronisiert und -gespeichert — KEIN zusätzlicher Backend-Umbau.
+//
+// ░░ ERWEITERN ░░  = nur die Interfaces `ModelNode`/`ModelEdge` unten anpassen (ein paar Zeilen).
+// Die Helfer kopieren Felder GENERISCH (Object.entries) → sie müssen NICHT geändert werden,
+// wenn ein Feld dazukommt.
+import * as Y from 'yjs';
+
+// ── Eine Quelle der Wahrheit: wo im Y.Doc liegt was ───────────────────────────
+export const MODEL = {
+  elements: 'elements', // Y.Map<nodeId, Y.Map<field,value>> — Knoten/Entitäten
+  edges: 'edges',       // Y.Array<Y.Map<field,value>>        — Verbindungen
+} as const;
+
+// ── Der Vertrag: Form eines Knotens / einer Kante ─────────────────────────────
+// >>> HIER erweitern: einfach Felder ergänzen — z. B. `color?: string`, `columns?: string[]`.
+export interface ModelNode {
+  id: string;
+  type: string;   // z. B. 'table' | 'entity' | 'note'
+  label: string;
+  x: number;
+  y: number;
+  // color?: string;   // ← Beispiel: diese Zeile einkommentieren = neues Feld, sonst nichts zu tun.
+}
+
+export interface ModelEdge {
+  id: string;
+  from: string;   // ModelNode.id
+  to: string;     // ModelNode.id
+  label?: string;
+}
+
+// ── Zugriff auf die geteilten Typen ───────────────────────────────────────────
+export function elements(doc: Y.Doc): Y.Map<Y.Map<unknown>> {
+  return doc.getMap(MODEL.elements) as Y.Map<Y.Map<unknown>>;
+}
+export function edges(doc: Y.Doc): Y.Array<Y.Map<unknown>> {
+  return doc.getArray(MODEL.edges) as Y.Array<Y.Map<unknown>>;
+}
+
+// ── Helfer (feld-generisch → bei neuen Feldern NICHT anzupassen) ──────────────
+// Knoten anlegen/aktualisieren: jedes Feld liegt einzeln in der Y.Map → zwei Nutzer können
+// verschiedene Felder/Knoten gleichzeitig ändern, ohne sich gegenseitig zu überschreiben.
+export function upsertNode(doc: Y.Doc, node: ModelNode): void {
+  const map = elements(doc);
+  let yn = map.get(node.id);
+  if (!yn) { yn = new Y.Map<unknown>(); map.set(node.id, yn); }
+  for (const [k, v] of Object.entries(node)) yn.set(k, v);
+}
+
+export function readNode(yn: Y.Map<unknown>): ModelNode {
+  return Object.fromEntries(yn.entries()) as unknown as ModelNode;
+}
+
+export function removeNode(doc: Y.Doc, id: string): void {
+  elements(doc).delete(id);
+}
+
+export function addEdge(doc: Y.Doc, edge: ModelEdge): void {
+  const ye = new Y.Map<unknown>();
+  for (const [k, v] of Object.entries(edge)) ye.set(k, v);
+  edges(doc).push([ye]);
+}
+
+// Plain-JSON-Sicht des ganzen Modells (für Export/Debug/FE-Initialrender).
+export function toPlainModel(doc: Y.Doc): { nodes: ModelNode[]; edges: ModelEdge[] } {
+  const nodes: ModelNode[] = [];
+  elements(doc).forEach((yn) => nodes.push(readNode(yn)));
+  const es: ModelEdge[] = [];
+  edges(doc).forEach((ye) => es.push(Object.fromEntries(ye.entries()) as unknown as ModelEdge));
+  return { nodes, edges: es };
+}
