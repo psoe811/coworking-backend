@@ -64,6 +64,24 @@ describe('M8 — Kommentar-Service (REST)', () => {
       expect(res.body.author_id).toBe('dev-user');
     });
 
+    // Sichtbarkeit: visibility='shared' wird übernommen (sonst Default 'internal').
+    it('übernimmt visibility=shared in den INSERT', async () => {
+      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [FAKE_COMMENT] });
+      const res = await request(app)
+        .post('/api/sessions/session-uuid-456/comments')
+        .send({ content: 'frag den Dozenten', visibility: 'shared' });
+      expect(res.status).toBe(201);
+      const insertCall = (db.query as jest.Mock).mock.calls.find((c) => /INSERT INTO comments/.test(c[0]));
+      expect(insertCall[1]).toContain('shared'); // visibility-Parameter
+    });
+
+    it('lehnt ungültige visibility ab (400)', async () => {
+      const res = await request(app)
+        .post('/api/sessions/session-uuid-456/comments')
+        .send({ content: 'x', visibility: 'public' });
+      expect(res.status).toBe(400);
+    });
+
     // Robustheit: wenn die DB nicht erreichbar ist, muss der Server kontrolliert mit 500 antworten.
     it('gibt 500 zurück bei Datenbankfehler', async () => {
       (db.query as jest.Mock).mockRejectedValueOnce(new Error('DB nicht erreichbar'));
@@ -142,6 +160,9 @@ describe('M8 — Kommentar-Service (REST)', () => {
       expect(res.status).toBe(200);
       expect(res.body).toEqual([]);
     });
+
+    // Hinweis: Der rollenabhängige Sichtbarkeitsfilter (reviewer/viewer sehen nur 'shared')
+    // wird über `canSeeInternal` in authorization.test.ts geprüft (greift nur in Prod/AUTH_SERVICE_URL).
   });
 
   describe('DELETE /api/comments/:id', () => {

@@ -8,7 +8,7 @@ import { broadcastToSession } from '../websocket/controller';
 import { notifyCommentReply, notifyMentions, notifyNewComment } from '../notifications/notification.service';
 import { COMMENT_COLS } from './comments.repository';
 import { UUID_REGEX } from '../../utils/validation';
-import { requireSessionMember, requireFeedback, canGiveFeedback, getSessionRole } from '../../middleware/authorization';
+import { requireSessionMember, requireFeedback, canGiveFeedback, canSeeInternal, getSessionRole } from '../../middleware/authorization';
 
 export const commentRoutes = Router();
 
@@ -28,11 +28,18 @@ export const commentRoutes = Router();
  */
 commentRoutes.post('/sessions/:id/comments', requireFeedback, async (req: Request, res: Response) => {
     const { id } = req.params;
-    const { content, position, parent_id, review_id } = req.body;
+    const { content, position, parent_id, review_id, visibility } = req.body;
     const author_id = req.user!.id;
 
     if (!content || typeof content !== 'string' || content.trim().length === 0) {
         res.status(400).json({ error: { message: 'content ist ein Pflichtfeld', status: 400 } });
+        return;
+    }
+
+    // Sichtbarkeit optional — Default 'internal' (team-intern; reviewer/viewer sehen es nicht).
+    const vis = visibility ?? 'internal';
+    if (vis !== 'internal' && vis !== 'shared') {
+        res.status(400).json({ error: { message: "visibility muss 'internal' oder 'shared' sein", status: 400 } });
         return;
     }
 
@@ -93,10 +100,10 @@ commentRoutes.post('/sessions/:id/comments', requireFeedback, async (req: Reques
         }
 
         const result = await db.query(
-            `INSERT INTO comments (session_id, author_id, content, position, parent_id, review_id)
-            VALUES ($1, $2, $3, $4, $5, $6)
+            `INSERT INTO comments (session_id, author_id, content, position, parent_id, review_id, visibility)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
             RETURNING ${COMMENT_COLS}`,
-            [id, author_id, content, position ?? null, parent_id ?? null, review_id ?? null]
+            [id, author_id, content, position ?? null, parent_id ?? null, review_id ?? null, vis]
         );
 
         const newComment = result.rows[0];
@@ -136,10 +143,12 @@ commentRoutes.get('/sessions/:id/comments', requireSessionMember, async (req: Re
     const onlyOpen = req.query.resolved === 'false';
 
     try {
+        // reviewer/viewer sehen nur 'shared'-Kommentare; owner/member (Team) sehen alles. Dev: 'owner'.
+        const seeInternal = canSeeInternal(await getSessionRole(req.user!.id, id));
         const result = await db.query(
             `SELECT ${COMMENT_COLS}
              FROM comments
-             WHERE session_id = $1 ${onlyOpen ? 'AND resolved_at IS NULL' : ''}
+             WHERE session_id = $1 ${onlyOpen ? 'AND resolved_at IS NULL' : ''} ${seeInternal ? '' : "AND visibility = 'shared'"}
              ORDER BY created_at ASC`,
             [id]
         );

@@ -55,6 +55,9 @@ export async function getSessionRole(userId: string, sessionId: string): Promise
 export const canEditModel = (role: SessionRole | null): boolean => role === 'owner' || role === 'member';
 export const canGiveFeedback = (role: SessionRole | null): boolean =>
   role === 'owner' || role === 'member' || role === 'reviewer';
+// Team-intern (interne Kommentare): nur das Team, NICHT reviewer/viewer.
+export const canSeeInternal = (role: SessionRole | null): boolean =>
+  role === 'owner' || role === 'member';
 
 // Middleware-Fabrik: nur die genannten Rollen, sonst 403. Dev-Modus: durchlassen.
 // Setzt voraus, dass req.params.id die Session-UUID ist.

@@ -4,7 +4,7 @@ jest.mock('../config/db', () => ({ db: { query: jest.fn() }, connectDB: jest.fn(
 
 import { db } from '../config/db';
 import {
-  canEditModel, canGiveFeedback, getSessionRole, requireRole,
+  canEditModel, canGiveFeedback, canSeeInternal, getSessionRole, requireRole,
 } from '../middleware/authorization';
 
 const mockQuery = db.query as jest.Mock;
@@ -29,6 +29,13 @@ describe('Rechte-Helfer (Berechtigungsmatrix)', () => {
     expect(canGiveFeedback('reviewer')).toBe(true);
     expect(canGiveFeedback('viewer')).toBe(false);
     expect(canGiveFeedback(null)).toBe(false);
+  });
+  it('canSeeInternal nur für das Team (owner/member) — reviewer/viewer NICHT', () => {
+    expect(canSeeInternal('owner')).toBe(true);
+    expect(canSeeInternal('member')).toBe(true);
+    expect(canSeeInternal('reviewer')).toBe(false); // Dozent sieht interne Kommentare nicht
+    expect(canSeeInternal('viewer')).toBe(false);
+    expect(canSeeInternal(null)).toBe(false);
   });
 });
 
