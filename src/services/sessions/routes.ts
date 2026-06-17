@@ -86,7 +86,7 @@ sessionRoutes.get('/:id', requireSessionMember, async (req: Request, res: Respon
     const { id } = req.params;
 
     const sessionResult = await db.query(
-      `SELECT id, name, created_by, created_at
+      `SELECT id, name, created_by, created_at, comments_hidden_for_reviewers
        FROM sessions
        WHERE id = $1`,
       [id]
@@ -120,6 +120,7 @@ sessionRoutes.get('/:id', requireSessionMember, async (req: Request, res: Respon
       created_at: session.created_at,
       active_users: activeUsers,
       your_role: await getSessionRole(req.user!.id, id), // C1: Rolle des Aufrufers (Dev: 'owner')
+      comments_hidden_for_reviewers: session.comments_hidden_for_reviewers, // Schalter-Stand für die UI
     });
   } catch (error) {
     logger.error({ err: error }, '[Sessions] Fehler beim Abrufen');
@@ -182,6 +183,27 @@ sessionRoutes.get('/:id/reviews', requireSessionMember, async (req: Request, res
   } catch (err) {
     logger.error({ err }, '[Sessions] Reviews laden Fehler');
     res.status(500).json({ error: { message: 'Reviews konnten nicht geladen werden', status: 500 } });
+  }
+});
+
+// PATCH /sessions/:id/comment-visibility — Team-Kommentare für reviewer/viewer aus-/einblenden (nur Owner).
+sessionRoutes.patch('/:id/comment-visibility', async (req: Request, res: Response) => {
+  const { id } = req.params;
+  const { hidden } = req.body ?? {};
+  if (typeof hidden !== 'boolean') {
+    res.status(400).json({ error: { message: 'hidden muss ein Boolean sein', status: 400 } });
+    return;
+  }
+  try {
+    if (!await checkSessionOwner(req.user!.id, id)) {
+      res.status(403).json({ error: { message: 'Nur der Owner darf die Kommentar-Sichtbarkeit ändern', status: 403 } });
+      return;
+    }
+    await db.query('UPDATE sessions SET comments_hidden_for_reviewers = $1 WHERE id = $2', [hidden, id]);
+    res.json({ comments_hidden_for_reviewers: hidden });
+  } catch (err) {
+    logger.error({ err, sessionId: id }, '[Sessions] Kommentar-Sichtbarkeit Fehler');
+    res.status(500).json({ error: { message: 'Sichtbarkeit konnte nicht geändert werden', status: 500 } });
   }
 });
 

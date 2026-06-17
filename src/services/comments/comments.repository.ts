@@ -6,7 +6,7 @@ import { db } from '../../config/db';
 // Gemeinsame Spaltenliste — hält ALLE Kommentar-SELECTs/RETURNINGs konsistent
 // (inkl. der M18-Felder parent_id/resolved_by und der M23-Spalte review_id).
 export const COMMENT_COLS =
-  'id, session_id, author_id, content, position, parent_id, review_id, visibility, resolved_at, resolved_by, created_at';
+  'id, session_id, author_id, content, position, parent_id, review_id, resolved_at, resolved_by, created_at';
 
 interface ReviewComments {
   comments: unknown[];

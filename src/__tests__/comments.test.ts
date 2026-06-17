@@ -35,7 +35,14 @@ jest.mock('../services/notifications/notification.service', () => ({
   notifyMentions: jest.fn(),
 }));
 
+// Rolle steuerbar machen (Default 'owner' = Verhalten wie im Dev-Modus); Rest der Authorization echt.
+jest.mock('../middleware/authorization', () => {
+  const actual = jest.requireActual('../middleware/authorization');
+  return { ...actual, getSessionRole: jest.fn().mockResolvedValue('owner') };
+});
+
 import { broadcastToSession } from '../services/websocket/controller';
+import { getSessionRole } from '../middleware/authorization';
 
 // Wiederverwendbarer Fake-Kommentar — entspricht dem was die DB zurückgeben würde.
 const FAKE_COMMENT = {
@@ -62,24 +69,6 @@ describe('M8 — Kommentar-Service (REST)', () => {
       expect(res.body.id).toBe('comment-uuid-123');
       expect(res.body.content).toBe('Testkommentar');
       expect(res.body.author_id).toBe('dev-user');
-    });
-
-    // Sichtbarkeit: visibility='shared' wird übernommen (sonst Default 'internal').
-    it('übernimmt visibility=shared in den INSERT', async () => {
-      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [FAKE_COMMENT] });
-      const res = await request(app)
-        .post('/api/sessions/session-uuid-456/comments')
-        .send({ content: 'frag den Dozenten', visibility: 'shared' });
-      expect(res.status).toBe(201);
-      const insertCall = (db.query as jest.Mock).mock.calls.find((c) => /INSERT INTO comments/.test(c[0]));
-      expect(insertCall[1]).toContain('shared'); // visibility-Parameter
-    });
-
-    it('lehnt ungültige visibility ab (400)', async () => {
-      const res = await request(app)
-        .post('/api/sessions/session-uuid-456/comments')
-        .send({ content: 'x', visibility: 'public' });
-      expect(res.status).toBe(400);
     });
 
     // Robustheit: wenn die DB nicht erreichbar ist, muss der Server kontrolliert mit 500 antworten.
@@ -161,8 +150,42 @@ describe('M8 — Kommentar-Service (REST)', () => {
       expect(res.body).toEqual([]);
     });
 
-    // Hinweis: Der rollenabhängige Sichtbarkeitsfilter (reviewer/viewer sehen nur 'shared')
-    // wird über `canSeeInternal` in authorization.test.ts geprüft (greift nur in Prod/AUTH_SERVICE_URL).
+    // Globaler Schalter: reviewer sieht bei ausgeblendeten Kommentaren NICHTS.
+    it('reviewer + ausgeblendet → leeres Array (keine Kommentar-Abfrage)', async () => {
+      (getSessionRole as jest.Mock).mockResolvedValueOnce('reviewer');
+      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [{ comments_hidden_for_reviewers: true }] }); // Session-Flag
+      const res = await request(app).get('/api/sessions/session-uuid-456/comments');
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual([]);
+    });
+
+    // reviewer + NICHT ausgeblendet → sieht die Kommentare ganz normal.
+    it('reviewer + nicht ausgeblendet → Kommentare sichtbar', async () => {
+      (getSessionRole as jest.Mock).mockResolvedValueOnce('reviewer');
+      (db.query as jest.Mock)
+        .mockResolvedValueOnce({ rows: [{ comments_hidden_for_reviewers: false }] }) // Flag
+        .mockResolvedValueOnce({ rows: [FAKE_COMMENT] });                              // comments
+      const res = await request(app).get('/api/sessions/session-uuid-456/comments');
+      expect(res.body).toHaveLength(1);
+    });
+  });
+
+  describe('PATCH /api/sessions/:id/comment-visibility', () => {
+    it('Owner blendet Team-Kommentare für Reviewer aus (200)', async () => {
+      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [] }); // UPDATE
+      const res = await request(app)
+        .patch('/api/sessions/session-uuid-456/comment-visibility')
+        .send({ hidden: true });
+      expect(res.status).toBe(200);
+      expect(res.body.comments_hidden_for_reviewers).toBe(true);
+    });
+
+    it('gibt 400 ohne boolean hidden', async () => {
+      const res = await request(app)
+        .patch('/api/sessions/session-uuid-456/comment-visibility')
+        .send({});
+      expect(res.status).toBe(400);
+    });
   });
 
   describe('DELETE /api/comments/:id', () => {

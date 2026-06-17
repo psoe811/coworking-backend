@@ -1,7 +1,6 @@
--- Kommentar-Sichtbarkeit: Team-interne Kommentare vor reviewer/viewer verbergen.
--- 'internal' = nur owner/member (das Team) sehen es · 'shared' = auch reviewer/viewer.
--- Default 'internal' (konservativ): Bestandskommentare gelten als team-intern, der Dozent
--- (reviewer) sieht sie also nicht — genau das gewünschte Verhalten bei der Abgabe.
-ALTER TABLE comments
-  ADD COLUMN IF NOT EXISTS visibility VARCHAR(16) NOT NULL DEFAULT 'internal'
-  CHECK (visibility IN ('internal', 'shared'));
+-- Globaler Schalter pro Session: Team-Kommentare bei der Abgabe vor reviewer/viewer verbergen.
+-- false (Default) = alle Mitglieder sehen die Kommentare wie bisher.
+-- true            = reviewer/viewer (z. B. der Dozent) sehen die Team-Kommentare NICHT mehr;
+--                   owner/member (das Team) sehen weiterhin alles.
+ALTER TABLE sessions
+  ADD COLUMN IF NOT EXISTS comments_hidden_for_reviewers BOOLEAN NOT NULL DEFAULT false;
