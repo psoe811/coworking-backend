@@ -4,7 +4,7 @@ import { broadcastToSession } from '../websocket/controller';
 import { notifyReviewClaimed, notifyReviewCreated, notifyReviewFeedback } from '../notifications/notification.service';
 import { UUID_REGEX } from '../../utils/validation';
 import { db } from '../../config/db';
-import { checkSessionMembership, canGiveFeedback, getSessionRole } from '../../middleware/authorization';
+import { checkSessionMembership, ensureFeedbackRole } from '../../middleware/authorization';
 
 export const reviewRoutes = Router();
 
@@ -26,10 +26,7 @@ reviewRoutes.post('/reviews', async (req: Request, res: Response, next: NextFunc
             }
         }
 
-        if (!canGiveFeedback(await getSessionRole(requesterId, sessionId))) {
-            res.status(403).json({ error: { message: 'Keine Berechtigung (Rolle) für diese Aktion', status: 403 } });
-            return;
-        }
+        if (!(await ensureFeedbackRole(requesterId, sessionId, res))) return;
 
         const resolvedVersionId = (versionId && versionId !== '') ? versionId : undefined;
         const review = await createReview(sessionId, requesterId, resolvedVersionId);
@@ -62,10 +59,7 @@ reviewRoutes.post('/reviews/:id/feedback', async (req: Request, res: Response, n
             res.status(404).json({ error: { message: 'Review nicht gefunden', status: 404 } });
             return;
         }
-        if (!canGiveFeedback(await getSessionRole(reviewerId, feedbackLookup.rows[0].session_id))) {
-            res.status(403).json({ error: { message: 'Keine Berechtigung (Rolle) für diese Aktion', status: 403 } });
-            return;
-        }
+        if (!(await ensureFeedbackRole(reviewerId, feedbackLookup.rows[0].session_id, res))) return;
 
         const review = await addFeedback(id, reviewerId, feedback);
 
@@ -94,10 +88,7 @@ reviewRoutes.post('/reviews/:id/claim', async (req: Request, res: Response, next
             res.status(404).json({ error: { message: 'Review nicht gefunden oder nicht mehr offen', status: 404 } });
             return;
         }
-        if (!canGiveFeedback(await getSessionRole(reviewerId, claimLookup.rows[0].session_id))) {
-            res.status(403).json({ error: { message: 'Keine Berechtigung (Rolle) für diese Aktion', status: 403 } });
-            return;
-        }
+        if (!(await ensureFeedbackRole(reviewerId, claimLookup.rows[0].session_id, res))) return;
 
         const review = await claimReview(id, reviewerId);
 

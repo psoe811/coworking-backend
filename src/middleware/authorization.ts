@@ -76,3 +76,14 @@ export function requireRole(...allowed: SessionRole[]): RequestHandler {
 // Bequeme Vorkonfigurationen für die zwei häufigen Fälle.
 export const requireModelEditor: RequestHandler = requireRole('owner', 'member');          // Modell ändern
 export const requireFeedback: RequestHandler = requireRole('owner', 'member', 'reviewer');  // Kommentar/Review
+
+// Wie requireFeedback, aber für Routen, deren Session-ID erst zur Laufzeit
+// aufgelöst wird (z. B. aus einem Kommentar/Review statt aus req.params.id) —
+// dort greift die params-basierte Middleware nicht. Antwortet bei fehlender
+// Berechtigung selbst mit 403 und liefert false; sonst true.
+// Aufruf: if (!(await ensureFeedbackRole(userId, sessionId, res))) return;
+export async function ensureFeedbackRole(userId: string, sessionId: string, res: Response): Promise<boolean> {
+  if (canGiveFeedback(await getSessionRole(userId, sessionId))) return true;
+  res.status(403).json({ error: { message: 'Keine Berechtigung (Rolle) für diese Aktion', status: 403 } });
+  return false;
+}

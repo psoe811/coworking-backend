@@ -8,7 +8,7 @@ import { broadcastToSession } from '../websocket/controller';
 import { notifyCommentReply, notifyMentions, notifyNewComment } from '../notifications/notification.service';
 import { COMMENT_COLS } from './comments.repository';
 import { UUID_REGEX } from '../../utils/validation';
-import { requireSessionMember, requireFeedback, canGiveFeedback, canSeeInternal, getSessionRole } from '../../middleware/authorization';
+import { requireSessionMember, requireFeedback, canSeeInternal, getSessionRole, ensureFeedbackRole } from '../../middleware/authorization';
 
 export const commentRoutes = Router();
 
@@ -178,10 +178,7 @@ commentRoutes.patch('/comments/:id/resolve', async (req: Request, res: Response)
             res.status(404).json({ error: { message: 'Kommentar nicht gefunden', status: 404 } });
             return;
         }
-        if (!canGiveFeedback(await getSessionRole(userId, existing.rows[0].session_id))) {
-            res.status(403).json({ error: { message: 'Keine Berechtigung (Rolle) für diese Aktion', status: 403 } });
-            return;
-        }
+        if (!(await ensureFeedbackRole(userId, existing.rows[0].session_id, res))) return;
         // Schon aufgelöst → idempotent: aktuellen Stand zurückgeben, kein erneuter Broadcast.
         if (existing.rows[0].resolved_at !== null) {
             res.json(existing.rows[0]);
@@ -220,10 +217,7 @@ commentRoutes.patch('/comments/:id/reopen', async (req: Request, res: Response) 
             res.status(404).json({ error: { message: 'Kommentar nicht gefunden', status: 404 } });
             return;
         }
-        if (!canGiveFeedback(await getSessionRole(userId, existing.rows[0].session_id))) {
-            res.status(403).json({ error: { message: 'Keine Berechtigung (Rolle) für diese Aktion', status: 403 } });
-            return;
-        }
+        if (!(await ensureFeedbackRole(userId, existing.rows[0].session_id, res))) return;
         // Schon offen → idempotent.
         if (existing.rows[0].resolved_at === null) {
             res.json(existing.rows[0]);
