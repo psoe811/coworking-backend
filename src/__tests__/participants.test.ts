@@ -62,10 +62,10 @@ describe('Punkt 2 — GET /api/sessions/:id/authorship', () => {
     const doc = new Y.Doc();
     doc.getText('content').insert(0, 'hallo');
     const snapshot = Buffer.from(Y.encodeStateAsUpdate(doc));
-    // getAuthorship: erst documents-Snapshot, dann session_participants
+    // getAuthorship (A4): erst getParticipants, dann (kein Live-Doc) documents-Snapshot
     mockQuery
-      .mockResolvedValueOnce({ rows: [{ content_snapshot: snapshot }] })
-      .mockResolvedValueOnce({ rows: [{ client_id: String(doc.clientID), user_id: 'alice', name: 'Alice', color: '#e11', last_seen_at: 'x' }] });
+      .mockResolvedValueOnce({ rows: [{ client_id: String(doc.clientID), user_id: 'alice', name: 'Alice', color: '#e11', last_seen_at: 'x' }] })
+      .mockResolvedValueOnce({ rows: [{ content_snapshot: snapshot }] });
     const res = await request(app).get('/api/sessions/s1/authorship');
     expect(res.status).toBe(200);
     expect(res.body).toEqual([{ from: 0, to: 5, userId: 'alice', name: 'Alice', color: '#e11' }]);
@@ -73,8 +73,8 @@ describe('Punkt 2 — GET /api/sessions/:id/authorship', () => {
 
   it('liefert [] wenn kein Snapshot existiert', async () => {
     mockQuery
-      .mockResolvedValueOnce({ rows: [] })   // kein document
-      .mockResolvedValueOnce({ rows: [] });  // keine participants
+      .mockResolvedValueOnce({ rows: [] })   // getParticipants leer
+      .mockResolvedValueOnce({ rows: [] });  // documents: kein Snapshot
     const res = await request(app).get('/api/sessions/s1/authorship');
     expect(res.status).toBe(200);
     expect(res.body).toEqual([]);

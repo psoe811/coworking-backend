@@ -52,14 +52,29 @@ describe('Punkt 3 — appendChangeLog', () => {
 describe('Punkt 3 — GET /api/sessions/:id/changes', () => {
   it('liefert ChangeRecords (neueste zuerst), severity nur wenn gesetzt', async () => {
     mockQuery.mockResolvedValueOnce({ rows: [
-      { who_user_id: 'bob', who_name: 'Bob', what: 'delete', where_index: 5, where_length: 8, severity: 'warning', created_at: new Date('2026-06-17T10:00:00.000Z') },
-      { who_user_id: 'alice', who_name: null, what: 'insert', where_index: 0, where_length: 3, severity: null, created_at: new Date('2026-06-17T09:59:00.000Z') },
+      { id: 'c1', who_user_id: 'bob', who_name: 'Bob', what: 'delete', where_index: 5, where_length: 8, severity: 'warning', why_kind: null, why_ref: null, created_at: new Date('2026-06-17T10:00:00.000Z') },
+      { id: 'c2', who_user_id: 'alice', who_name: null, what: 'insert', where_index: 0, where_length: 3, severity: null, why_kind: 'comment', why_ref: 'cmt-1', created_at: new Date('2026-06-17T09:59:00.000Z') },
     ] });
     const res = await request(app).get('/api/sessions/s1/changes');
     expect(res.status).toBe(200);
-    expect(res.body[0]).toEqual({ sessionId: 's1', who: { userId: 'bob', name: 'Bob' }, what: 'delete', where: { index: 5, length: 8 }, when: '2026-06-17T10:00:00.000Z', severity: 'warning' });
+    expect(res.body[0]).toEqual({ id: 'c1', sessionId: 's1', who: { userId: 'bob', name: 'Bob' }, what: 'delete', where: { index: 5, length: 8 }, when: '2026-06-17T10:00:00.000Z', severity: 'warning' });
     expect(res.body[1].severity).toBeUndefined();
     expect(res.body[1].who).toEqual({ userId: 'alice' });
+    expect(res.body[1].why).toEqual({ kind: 'comment', refId: 'cmt-1' });   // A3
+  });
+
+  it('PATCH …/changes/:cid/why verknüpft eine Begründungsquelle', async () => {
+    mockQuery.mockResolvedValueOnce({ rows: [
+      { id: 'c1', who_user_id: 'bob', who_name: 'Bob', what: 'delete', where_index: 5, where_length: 8, severity: 'warning', why_kind: 'review', why_ref: 'rev-9', created_at: new Date('2026-06-17T10:00:00.000Z') },
+    ] });
+    const res = await request(app).patch('/api/sessions/s1/changes/c1/why').send({ kind: 'review', refId: 'rev-9' });
+    expect(res.status).toBe(200);
+    expect(res.body.why).toEqual({ kind: 'review', refId: 'rev-9' });
+  });
+
+  it('PATCH …/why lehnt ungültiges kind ab (400)', async () => {
+    const res = await request(app).patch('/api/sessions/s1/changes/c1/why').send({ kind: 'x', refId: 'r' });
+    expect(res.status).toBe(400);
   });
 
   it('?since_last_visit=true ermittelt zuerst last_seen_at, dann die Änderungen', async () => {

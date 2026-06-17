@@ -1,6 +1,6 @@
 // Punkt 2 — Autorschaft: Lese-Endpunkte (rein additiv).
 import { Router, Request, Response, NextFunction } from 'express';
-import { getParticipants, getAuthorship } from './participants.service';
+import { getParticipants, getAuthorship, getPresence } from './participants.service';
 import { requireSessionMember } from '../../middleware/authorization';
 
 export const participantRoutes = Router();
@@ -29,4 +29,12 @@ participantRoutes.get('/sessions/:id/authorship', requireSessionMember, async (r
   } catch (err) {
     next(err);
   }
+});
+
+/**
+ * @route GET /api/sessions/:id/presence
+ * @desc  C2 — aktueller Cursor/Selektion je verbundenem Nutzer (aus dem Live-Doc; leer wenn nicht geladen).
+ */
+participantRoutes.get('/sessions/:id/presence', requireSessionMember, (req: Request, res: Response): void => {
+  res.json(getPresence(req.params.id));
 });

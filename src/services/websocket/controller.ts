@@ -12,11 +12,34 @@ import { createVersion, pruneAutoVersions } from '../history/history.service';
 import { onTextChange, onAwareness, resetSession, User } from '../collaboration/changeTracker';
 import { recordParticipants } from '../participants/participants.service';
 import { appendChangeLog } from '../changelog/changelog.service';
+import { notifyConflict } from '../notifications/notification.service';
 import { UUID_REGEX } from '../../utils/validation';
 
 const sessionConnections = new Map<string, Set<WebSocket>>();
 // Verbindung (Yjs-Transaktions-origin) → userId, damit die Awareness den Auslöser einer Änderung kennt.
 const connUsers = new Map<unknown, string>();
+
+// A2 — Drosselung der Konflikt-Benachrichtigungen pro (Session,Opfer).
+const CONFLICT_NOTIFY_THROTTLE_MS = Number(process.env.CONFLICT_NOTIFY_MS ?? 30_000);
+const conflictNotifyAt = new Map<string, number>();
+
+// A1 — lokale Präsenz: ist dieser Nutzer aktuell mit der Session verbunden? (für die „aktiv"-Filterung)
+function isUserActive(sessionId: string, userId: string): boolean {
+  const conns = sessionConnections.get(sessionId);
+  if (!conns) return false;
+  for (const c of conns) if (connUsers.get(c) === userId) return true;
+  return false;
+}
+
+// A2 — Konflikt dauerhaft an das Opfer melden (gedrosselt, defensiv).
+function notifyConflictThrottled(sessionId: string, victimUserId: string | undefined): void {
+  if (!victimUserId) return;
+  const key = `${sessionId}:${victimUserId}`;
+  const last = conflictNotifyAt.get(key) ?? 0;
+  if (Date.now() - last < CONFLICT_NOTIFY_THROTTLE_MS) return;
+  conflictNotifyAt.set(key, Date.now());
+  void notifyConflict(victimUserId, sessionId);
+}
 
 // Autor-Auflösung für Schicht 2: Yjs-ClientID → echter Nutzer (aus der Awareness), sonst die ClientID als Fallback.
 function authorOf(ydoc: Y.Doc, yjsClientId: number): User {
@@ -99,10 +122,15 @@ setPersistence({
     // Vollständig defensiv: Awareness darf den Sync/Save niemals stören.
     ydoc.getText('content').observe((event) => {
       try {
-        const ctx = { actorUserId: connUsers.get(event.transaction.origin) ?? null, authorOf: (c: number) => authorOf(ydoc, c) };
+        const ctx = {
+          actorUserId: connUsers.get(event.transaction.origin) ?? null,
+          authorOf: (c: number) => authorOf(ydoc, c),
+          isActive: (uid: string) => isUserActive(sessionId, uid), // A1: nur aktive Opfer flaggen
+        };
         for (const ev of onTextChange(sessionId, event, ctx)) {
           broadcastToSession(sessionId, ev);
           void appendChangeLog(sessionId, ev); // Punkt 3: persistenter, nachlesbarer Feed
+          if (ev.type === 'semantic_conflict') notifyConflictThrottled(sessionId, ev.payload.victim?.userId); // A2
         }
       } catch (err) {
         logger.error({ err, sessionId }, '[Awareness] text-observe Fehler (ignoriert)');

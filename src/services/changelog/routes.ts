@@ -1,6 +1,6 @@
 // Punkt 3 — Nachlesbarer Change-Feed: Lese-Endpunkt (rein additiv).
 import { Router, Request, Response, NextFunction } from 'express';
-import { getChanges, getLastVisit } from './changelog.service';
+import { getChanges, getLastVisit, setChangeWhy } from './changelog.service';
 import { requireSessionMember } from '../../middleware/authorization';
 
 export const changelogRoutes = Router();
@@ -31,6 +31,30 @@ changelogRoutes.get('/sessions/:id/changes', requireSessionMember, async (req: R
     }
 
     res.json(await getChanges(id, { since, limit, offset }));
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * @route PATCH /api/sessions/:id/changes/:cid/why
+ * @body  { kind: 'comment'|'review', refId: UUID }
+ * @desc  A3 — eine Änderung/einen Konflikt mit einer Begründungsquelle verknüpfen.
+ */
+changelogRoutes.patch('/sessions/:id/changes/:cid/why', requireSessionMember, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const { id, cid } = req.params;
+    const { kind, refId } = req.body;
+    if ((kind !== 'comment' && kind !== 'review') || !refId || typeof refId !== 'string') {
+      res.status(400).json({ error: { message: "kind muss 'comment' oder 'review' sein und refId gesetzt", status: 400 } });
+      return;
+    }
+    const updated = await setChangeWhy(id, cid, kind, refId);
+    if (!updated) {
+      res.status(404).json({ error: { message: 'Änderungseintrag nicht gefunden', status: 404 } });
+      return;
+    }
+    res.json(updated);
   } catch (err) {
     next(err);
   }

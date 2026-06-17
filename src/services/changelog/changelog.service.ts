@@ -5,7 +5,7 @@ import { db } from '../../config/db';
 import { logger } from '../../config/logger';
 import { AwarenessEvent, ChangeRecord } from '../collaboration/awareness.types';
 
-export type ChangeEntry = ChangeRecord & { severity?: 'info' | 'warning' };
+export type ChangeEntry = ChangeRecord & { id?: string; severity?: 'info' | 'warning' };
 
 /**
  * Schreibt ein Awareness-Event (change_awareness | semantic_conflict) ins change_log.
@@ -26,17 +26,23 @@ export async function appendChangeLog(sessionId: string, event: AwarenessEvent):
 }
 
 interface ChangeRow {
+  id: string;
   who_user_id: string;
   who_name: string | null;
   what: ChangeRecord['what'];
   where_index: number;
   where_length: number;
   severity: 'info' | 'warning' | null;
+  why_kind: 'comment' | 'review' | null;
+  why_ref: string | null;
   created_at: Date | string;
 }
 
+const CHANGE_COLS = 'id, who_user_id, who_name, what, where_index, where_length, severity, why_kind, why_ref, created_at';
+
 function toEntry(sessionId: string, r: ChangeRow): ChangeEntry {
   const entry: ChangeEntry = {
+    id: r.id,
     sessionId,
     who: { userId: r.who_user_id, name: r.who_name ?? undefined },
     what: r.what,
@@ -44,6 +50,7 @@ function toEntry(sessionId: string, r: ChangeRow): ChangeEntry {
     when: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
   };
   if (r.severity) entry.severity = r.severity;
+  if (r.why_kind && r.why_ref) entry.why = { kind: r.why_kind, refId: r.why_ref };
   return entry;
 }
 
@@ -63,12 +70,25 @@ export async function getChanges(
   params.push(opts.offset ?? 0);
   const offIdx = params.length;
   const { rows } = await db.query(
-    `SELECT who_user_id, who_name, what, where_index, where_length, severity, created_at
+    `SELECT ${CHANGE_COLS}
      FROM change_log WHERE ${where}
      ORDER BY created_at DESC LIMIT $${limIdx} OFFSET $${offIdx}`,
     params,
   );
   return rows.map((r: ChangeRow) => toEntry(sessionId, r));
+}
+
+// A3: eine Änderung/einen Konflikt mit einer Begründungsquelle (Kommentar/Review) verknüpfen.
+export async function setChangeWhy(
+  sessionId: string, changeId: string, kind: 'comment' | 'review', refId: string,
+): Promise<ChangeEntry | null> {
+  const { rows } = await db.query(
+    `UPDATE change_log SET why_kind = $3, why_ref = $4
+     WHERE id = $1 AND session_id = $2
+     RETURNING ${CHANGE_COLS}`,
+    [changeId, sessionId, kind, refId],
+  );
+  return rows[0] ? toEntry(sessionId, rows[0]) : null;
 }
 
 /** Letzter Besuchszeitpunkt eines Nutzers (für ?since_last_visit), nutzt das vorhandene session_views. */

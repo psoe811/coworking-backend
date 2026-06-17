@@ -1,6 +1,7 @@
 // WP3 — Chat-Tests. DB/Redis gemockt; broadcastToSession → redis.publish.
 import request from 'supertest';
 import { redis } from '../config/redis';
+import { db } from '../config/db';
 
 jest.mock('../config/db', () => ({ db: { query: jest.fn(), connect: jest.fn() }, connectDB: jest.fn() }));
 
@@ -37,5 +38,14 @@ describe('WP3 — Session-Chat', () => {
   it('POST /api/sessions/:id/chat → 400 ohne content', async () => {
     const res = await request(app).post('/api/sessions/s1/chat').send({});
     expect(res.status).toBe(400);
+  });
+
+  it('GET /api/sessions/:id/chat → 200 mit Verlauf (C5)', async () => {
+    (db.query as jest.Mock).mockResolvedValueOnce({ rows: [
+      { id: 'm1', sessionId: 's1', userId: 'dev-user', content: 'hallo', created_at: new Date('2026-06-17T10:00:00.000Z') },
+    ] });
+    const res = await request(app).get('/api/sessions/s1/chat');
+    expect(res.status).toBe(200);
+    expect(res.body[0].content).toBe('hallo');
   });
 });

@@ -36,6 +36,7 @@ function state(sessionId: string): SessionState {
 export interface ChangeContext {
   actorUserId: string | null;            // wer diese Änderung ausgelöst hat (aus tr.origin/conn)
   authorOf: (yjsClientId: number) => User; // Autor-Auflösung (Awareness → echter Nutzer, sonst ClientID)
+  isActive?: (userId: string) => boolean;  // A1: ist dieser Nutzer gerade verbunden? (M22/lokale Präsenz)
 }
 
 // ── Regel B (rein): Edit-vs-Delete — jemand löscht *frischen* Inhalt eines *anderen*. ─────────
@@ -48,6 +49,7 @@ export function evaluateDeletion(input: {
   recent: Map<number, number>;
   now: number;
   freshMs?: number;
+  isActive?: (userId: string) => boolean; // A1: Opfer muss (noch) aktiv sein
 }): ConflictPayload | null {
   const fresh = input.freshMs ?? FRESH_MS;
   for (const d of input.deletions) {
@@ -55,6 +57,7 @@ export function evaluateDeletion(input: {
     if (input.actorUserId && victim.userId === input.actorUserId) continue; // eigene Löschung
     const last = input.recent.get(d.authorClientId);
     if (last === undefined || input.now - last > fresh) continue; // nicht frisch ⇒ nicht aktiv
+    if (input.isActive && !input.isActive(victim.userId)) continue; // A1: Opfer nicht (mehr) verbunden → kein Live-Flag
     return {
       sessionId: input.sessionId,
       who: { userId: input.actorUserId ?? 'unbekannt' },
@@ -99,10 +102,12 @@ export function evaluateStatementConflict(input: {
   previous: { userId: string; at: number } | undefined;
   now: number;
   freshMs?: number;
+  isActive?: (userId: string) => boolean; // A1: vorheriger Bearbeiter muss (noch) aktiv sein
 }): ConflictPayload | null {
   const fresh = input.freshMs ?? FRESH_MS;
   const p = input.previous;
   if (!p || p.userId === input.editorUserId || input.now - p.at > fresh) return null;
+  if (input.isActive && !input.isActive(p.userId)) return null; // A1: vorheriger Bearbeiter nicht (mehr) verbunden
   return {
     sessionId: input.sessionId,
     who: { userId: input.editorUserId },
@@ -122,33 +127,40 @@ export function statementIndexAt(text: string, charIndex: number): number {
 
 interface ExtractResult { deletions: Deletion[]; primaryIndex: number; isInsert: boolean }
 function extractFromTextEvent(event: Y.YTextEvent, prevText: string): ExtractResult {
-  // Position/Art der Änderung aus dem high-level Delta (retain verschiebt den Index).
+  // Delta gegen den Vorzustand walken: `index` = Position im NEUEN Doc (für primaryIndex),
+  // `prevPos` = Position im alten Text. `removed` sammelt den EXAKT entfernten Text (A5-Robustheit:
+  // auch bei gemischten Insert+Delete-/Mehr-Op-Transaktionen korrekt, statt nur eines groben slice).
   let index = 0;
+  let prevPos = 0;
   let primaryIndex = 0;
   let found = false;
   let isInsert = false;
+  let removed = '';
   for (const op of event.changes.delta) {
     if (op.retain != null) {
       index += op.retain;
+      prevPos += op.retain;
     } else if (op.insert != null) {
       if (!found) { primaryIndex = index; found = true; isInsert = true; }
       index += typeof op.insert === 'string' ? op.insert.length : 1;
     } else if (op.delete != null) {
       if (!found) { primaryIndex = index; found = true; }
+      removed += prevText.slice(prevPos, prevPos + op.delete);
+      prevPos += op.delete;
     }
   }
 
   // Autor + Umfang der gelöschten Inhalte aus dem DeleteSet der Transaktion.
   // (event.changes.deleted ist bei .observe() leer; das DeleteSet trägt die ClientID des *Autors*
-  //  der gelöschten Items — genau das Opfer, das Regel B braucht.) Der gelöschte Text wird aus dem
-  //  Dokumentstand *vor* der Änderung rekonstruiert.
+  //  der gelöschten Items — genau das Opfer, das Regel B braucht.) Der gelöschte Text (`removed`)
+  //  stammt exakt aus dem Dokumentstand vor der Änderung.
   const deletions: Deletion[] = [];
   const ds = (event.transaction as unknown as { deleteSet?: { clients?: Map<number, Array<{ len: number }>> } }).deleteSet;
   ds?.clients?.forEach((ranges, client) => {
     let len = 0;
     ranges.forEach((r) => { len += r.len; });
     if (len > 0) {
-      deletions.push({ authorClientId: client, length: len, index: primaryIndex, text: prevText.slice(primaryIndex, primaryIndex + len) });
+      deletions.push({ authorClientId: client, length: len, index: primaryIndex, text: removed });
     }
   });
   return { deletions, primaryIndex, isInsert };
@@ -172,7 +184,7 @@ export function onTextChange(sessionId: string, event: Y.YTextEvent, ctx: Change
 
     // Regel B: Edit-vs-Delete.
     if (deletions.length > 0) {
-      const conflict = evaluateDeletion({ sessionId, actorUserId: ctx.actorUserId, deletions, authorOf: ctx.authorOf, recent: s.recent, now });
+      const conflict = evaluateDeletion({ sessionId, actorUserId: ctx.actorUserId, deletions, authorOf: ctx.authorOf, recent: s.recent, now, isActive: ctx.isActive });
       if (conflict) events.push({ type: AWARENESS_EVENT.conflict, payload: conflict });
     }
 
@@ -180,7 +192,7 @@ export function onTextChange(sessionId: string, event: Y.YTextEvent, ctx: Change
     if (ctx.actorUserId) {
       const text = event.target.toString();
       const stmt = statementIndexAt(text, primaryIndex);
-      const cConflict = evaluateStatementConflict({ sessionId, stmtIndex: stmt, editorUserId: ctx.actorUserId, previous: s.stmtEditors.get(stmt), now });
+      const cConflict = evaluateStatementConflict({ sessionId, stmtIndex: stmt, editorUserId: ctx.actorUserId, previous: s.stmtEditors.get(stmt), now, isActive: ctx.isActive });
       if (cConflict) events.push({ type: AWARENESS_EVENT.conflict, payload: cConflict });
       s.stmtEditors.set(stmt, { userId: ctx.actorUserId, at: now });
     }

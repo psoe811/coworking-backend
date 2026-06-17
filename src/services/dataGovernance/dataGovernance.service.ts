@@ -27,6 +27,21 @@ export async function pruneInactiveSessions(months: number): Promise<number> {
   return deleted;
 }
 
+// Begrenzt den Change-Feed (Punkt 3): löscht change_log-Einträge älter als `days` —
+// auch in *aktiven* Sessions (gelöschte Sessions räumt ON DELETE CASCADE bereits ab).
+export async function pruneOldChangeLog(days: number): Promise<number> {
+  if (!Number.isFinite(days) || days <= 0) {
+    throw new Error('days muss eine positive Zahl sein');
+  }
+  const result = await db.query(
+    `DELETE FROM change_log WHERE created_at < NOW() - make_interval(days => $1::int)`,
+    [days],
+  );
+  const deleted = result.rowCount ?? 0;
+  logger.info({ days, deleted }, '[M21] change_log: alte Einträge gelöscht');
+  return deleted;
+}
+
 // ── Recht auf Löschung (DSGVO Art. 17) ────────────────────────────────────────
 // Personenbezogene IDs eines Nutzers projektweit ANONYMISIEREN (statt hart löschen →
 // wahrt Threads/History/Referenzen). Persönliche Benachrichtigungen + Präsenz werden entfernt.
@@ -41,6 +56,8 @@ export interface AnonymizeResult {
   notifications_deleted: number;
   session_views_deleted: number;
   session_members_deleted: number;
+  change_log: number;
+  session_participants: number;
 }
 
 export async function anonymizeUser(userId: string, placeholder: string = ANON_PLACEHOLDER): Promise<AnonymizeResult> {
@@ -61,6 +78,9 @@ export async function anonymizeUser(userId: string, placeholder: string = ANON_P
     const notifications     = await client.query(`DELETE FROM notifications WHERE user_id = $1`, [userId]);
     const sessionViews      = await client.query(`DELETE FROM session_views WHERE user_id = $1`, [userId]);
     const sessionMembers    = await client.query(`DELETE FROM session_members WHERE user_id = $1`, [userId]);
+    // Punkt 2/3-Tabellen: Autorschafts-Brücke und Change-Feed anonymisieren (Rows bleiben konsistent erhalten).
+    const changeLog         = await client.query(`UPDATE change_log SET who_user_id = $2, who_name = NULL WHERE who_user_id = $1`, [userId, placeholder]);
+    const participants      = await client.query(`UPDATE session_participants SET user_id = $2, name = NULL WHERE user_id = $1`, [userId, placeholder]);
 
     await client.query('COMMIT');
 
@@ -74,6 +94,8 @@ export async function anonymizeUser(userId: string, placeholder: string = ANON_P
       notifications_deleted:   notifications.rowCount ?? 0,
       session_views_deleted:   sessionViews.rowCount ?? 0,
       session_members_deleted: sessionMembers.rowCount ?? 0,
+      change_log:              changeLog.rowCount ?? 0,
+      session_participants:    participants.rowCount ?? 0,
     };
     logger.info({ userId, result }, '[M21] DSGVO-Anonymisierung abgeschlossen');
     return result;

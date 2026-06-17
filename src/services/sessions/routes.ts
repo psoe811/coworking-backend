@@ -1,10 +1,13 @@
 // Session-Service: verwaltet Kollaborations-Sessions
 import { Router, Request, Response } from 'express';
+import { randomUUID } from 'crypto';
 import { db } from '../../config/db';
 import { redis } from '../../config/redis';
 import { logger } from '../../config/logger';
 import { getReviewCommentsBatch } from '../comments/comments.repository';
-import { checkSessionOwner, requireSessionMember } from '../../middleware/authorization';
+import { checkSessionOwner, requireSessionMember, getSessionRole } from '../../middleware/authorization';
+
+const INVITE_TTL_SECONDS = Number(process.env.INVITE_TTL_SECONDS ?? 7 * 24 * 3600); // 7 Tage
 
 export const sessionRoutes = Router();
 
@@ -59,6 +62,24 @@ sessionRoutes.post('/', async (req: Request, res: Response) => {
   }
 });
 
+// GET /sessions[?member=me] — Sessions, in denen der anfragende Nutzer Mitglied ist (C4 / H8)
+sessionRoutes.get('/', async (req: Request, res: Response) => {
+  try {
+    const userId = req.user!.id;
+    const { rows } = await db.query(
+      `SELECT s.id, s.name, s.created_at, m.role
+       FROM session_members m JOIN sessions s ON s.id = m.session_id
+       WHERE m.user_id = $1
+       ORDER BY s.created_at DESC`,
+      [userId],
+    );
+    res.json(rows);
+  } catch (error) {
+    logger.error({ err: error }, '[Sessions] Übersicht Fehler');
+    res.status(500).json({ error: { message: 'Interner Serverfehler', status: 500 } });
+  }
+});
+
 // GET /sessions/:id — Session abrufen
 sessionRoutes.get('/:id', requireSessionMember, async (req: Request, res: Response) => {
   try {
@@ -98,6 +119,7 @@ sessionRoutes.get('/:id', requireSessionMember, async (req: Request, res: Respon
       created_by: session.created_by,
       created_at: session.created_at,
       active_users: activeUsers,
+      your_role: await getSessionRole(req.user!.id, id), // C1: Rolle des Aufrufers (Dev: 'owner')
     });
   } catch (error) {
     logger.error({ err: error }, '[Sessions] Fehler beim Abrufen');
@@ -237,5 +259,57 @@ sessionRoutes.delete('/:id/members/:userId', async (req: Request, res: Response)
   } catch (err) {
     logger.error({ err, sessionId: id }, '[Sessions] Mitglied entfernen Fehler');
     res.status(500).json({ error: { message: 'Mitglied konnte nicht entfernt werden', status: 500 } });
+  }
+});
+
+// POST /sessions/:id/invite — Einladungs-Token erzeugen (nur Owner). Optionale Rolle für Beitretende.
+sessionRoutes.post('/:id/invite', async (req: Request, res: Response) => {
+  const { id } = req.params;
+  const role = req.body?.role ?? 'member';
+  if (!ASSIGNABLE_ROLES.includes(role)) {
+    res.status(400).json({ error: { message: `role muss eine von ${ASSIGNABLE_ROLES.join('|')} sein`, status: 400 } });
+    return;
+  }
+  try {
+    if (!await checkSessionOwner(req.user!.id, id)) {
+      res.status(403).json({ error: { message: 'Nur der Owner darf einladen', status: 403 } });
+      return;
+    }
+    const token = randomUUID();
+    await redis.set(`invite:${token}`, JSON.stringify({ sessionId: id, role }), 'EX', INVITE_TTL_SECONDS);
+    res.status(201).json({ token, expires_at: new Date(Date.now() + INVITE_TTL_SECONDS * 1000).toISOString() });
+  } catch (err) {
+    logger.error({ err, sessionId: id }, '[Sessions] Einladung Fehler');
+    res.status(500).json({ error: { message: 'Einladung konnte nicht erstellt werden', status: 500 } });
+  }
+});
+
+// POST /sessions/:id/join — per Token beitreten (kein Mitgliedschaftszwang — man tritt ja gerade bei).
+sessionRoutes.post('/:id/join', async (req: Request, res: Response) => {
+  const { id } = req.params;
+  const { token } = req.body ?? {};
+  if (!token || typeof token !== 'string') {
+    res.status(400).json({ error: { message: 'token ist ein Pflichtfeld', status: 400 } });
+    return;
+  }
+  try {
+    const raw = await redis.get(`invite:${token}`);
+    if (!raw) {
+      res.status(404).json({ error: { message: 'Ungültiges oder abgelaufenes Token', status: 404 } });
+      return;
+    }
+    const invite = JSON.parse(raw) as { sessionId: string; role: string };
+    if (invite.sessionId !== id) {
+      res.status(400).json({ error: { message: 'Token gehört nicht zu dieser Session', status: 400 } });
+      return;
+    }
+    await db.query(
+      `INSERT INTO session_members (session_id, user_id, role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
+      [id, req.user!.id, invite.role],
+    );
+    res.status(200).json({ role: invite.role });
+  } catch (err) {
+    logger.error({ err, sessionId: id }, '[Sessions] Beitritt Fehler');
+    res.status(500).json({ error: { message: 'Beitritt fehlgeschlagen', status: 500 } });
   }
 });

@@ -128,6 +128,12 @@ async function safeNotify(userId: string | null | undefined, sessionId: string, 
   }
 }
 
+// Schicht-2-Konflikt (A2) → das Opfer dauerhaft informieren (Notification-Center), damit ein
+// überschriebener/gelöschter Beitrag nicht nur als flüchtiger Live-Hinweis erscheint.
+export async function notifyConflict(victimUserId: string | null | undefined, sessionId: string, refId: string | null = null): Promise<void> {
+  await safeNotify(victimUserId, sessionId, 'conflict', refId);
+}
+
 // Neuer Wurzelkommentar → Session-Ersteller informieren (außer er ist selbst der Autor).
 export async function notifyNewComment(comment: CommentLike): Promise<void> {
   try {
