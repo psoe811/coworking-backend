@@ -98,7 +98,8 @@ describe('M9 — Peer Review Workflow', () => {
             };
 
             (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [updatedReview] }); // Atomarer UPDATE → abgeschlossen
+                .mockResolvedValueOnce({ rows: [{ session_id: SESSION_UUID }] }) // N1: pre-fetch session_id
+                .mockResolvedValueOnce({ rows: [updatedReview] });               // Atomarer UPDATE → abgeschlossen
 
             const res = await request(app)
                 .post('/api/reviews/review-123/feedback')
@@ -140,8 +141,9 @@ describe('M9 — Peer Review Workflow', () => {
     describe('GET /api/reviews/:id', () => {
         it('gibt eine Review zurück', async () => {
             (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [FAKE_REVIEW] }) // Review
-                .mockResolvedValueOnce({ rows: [] });           // M23: zugehörige Kommentare
+                .mockResolvedValueOnce({ rows: [{ session_id: SESSION_UUID }] }) // N1: pre-fetch session_id
+                .mockResolvedValueOnce({ rows: [FAKE_REVIEW] })                  // Review
+                .mockResolvedValueOnce({ rows: [] });                            // M23: zugehörige Kommentare
 
             const res = await request(app).get('/api/reviews/review-123');
 
@@ -164,8 +166,9 @@ describe('M9 — Peer Review Workflow', () => {
         it('gibt Status in_review zurück wenn der Reviewer bereits begonnen hat', async () => {
             const inReviewEntry = { ...FAKE_REVIEW, status: 'in_review', reviewer_id: 'user-2' };
             (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [inReviewEntry] }) // Review
-                .mockResolvedValueOnce({ rows: [] });             // M23: zugehörige Kommentare
+                .mockResolvedValueOnce({ rows: [{ session_id: SESSION_UUID }] }) // N1: pre-fetch session_id
+                .mockResolvedValueOnce({ rows: [inReviewEntry] })                // Review
+                .mockResolvedValueOnce({ rows: [] });                            // M23: zugehörige Kommentare
 
             const res = await request(app).get('/api/reviews/review-123');
 
@@ -198,7 +201,8 @@ describe('M9 — Peer Review Workflow', () => {
                 feedback: 'Alles korrekt',
             };
             (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [completed] }); // Atomarer UPDATE → abgeschlossen
+                .mockResolvedValueOnce({ rows: [{ session_id: SESSION_UUID }] }) // N1: pre-fetch session_id
+                .mockResolvedValueOnce({ rows: [completed] });                   // Atomarer UPDATE → abgeschlossen
 
             const res = await request(app)
                 .post('/api/reviews/review-123/feedback')
@@ -212,7 +216,8 @@ describe('M9 — Peer Review Workflow', () => {
         it('Feedback mit führenden und nachgestellten Leerzeichen wird angenommen (wird getrimmt)', async () => {
             const completed = { ...FAKE_REVIEW, status: 'abgeschlossen', reviewer_id: 'user-2', feedback: 'Sieht gut aus' };
             (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [completed] }); // Atomarer UPDATE
+                .mockResolvedValueOnce({ rows: [{ session_id: SESSION_UUID }] }) // N1: pre-fetch session_id
+                .mockResolvedValueOnce({ rows: [completed] });                   // Atomarer UPDATE
 
             const res = await request(app)
                 .post('/api/reviews/review-123/feedback')
@@ -235,7 +240,8 @@ describe('M9 — Peer Review Workflow', () => {
             const completed = { ...FAKE_REVIEW, status: 'abgeschlossen', reviewer_id: 'user-2', feedback: 'LGTM' };
 
             (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [completed] }); // Ein atomarer UPDATE → abgeschlossen
+                .mockResolvedValueOnce({ rows: [{ session_id: SESSION_UUID }] }) // N1: pre-fetch session_id
+                .mockResolvedValueOnce({ rows: [completed] });                   // atomarer UPDATE → abgeschlossen
 
             const res = await request(app)
                 .post('/api/reviews/review-123/feedback')
@@ -244,11 +250,11 @@ describe('M9 — Peer Review Workflow', () => {
             expect(res.status).toBe(200);
             expect(res.body.status).toBe('abgeschlossen');
 
-            // Genau ein DB-Query (atomarer Übergang, kein 2-Schritt-Prozess).
-            expect(db.query).toHaveBeenCalledTimes(1);
+            // 2 Queries: N1-pre-fetch (SELECT session_id) + atomarer UPDATE (kein 2-Schritt-Prozess).
+            expect(db.query).toHaveBeenCalledTimes(2);
 
-            // Der Query muss direkt auf abgeschlossen setzen.
-            const sql = (db.query as jest.Mock).mock.calls[0][0] as string;
+            // Der zweite Query (Service) muss direkt auf abgeschlossen setzen.
+            const sql = (db.query as jest.Mock).mock.calls[1][0] as string;
             expect(sql).toContain('abgeschlossen');
         });
     });
@@ -266,7 +272,8 @@ describe('M9 — Peer Review Workflow', () => {
                 feedback: 'LGTM',
             };
             (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [completed] }); // Atomarer UPDATE → abgeschlossen
+                .mockResolvedValueOnce({ rows: [{ session_id: SESSION_UUID }] }) // N1: pre-fetch session_id
+                .mockResolvedValueOnce({ rows: [completed] });                   // Atomarer UPDATE → abgeschlossen
 
             await request(app)
                 .post('/api/reviews/review-123/feedback')
@@ -353,6 +360,7 @@ describe('M9 — Peer Review Workflow', () => {
 
         it('GET gibt version_id zurück wenn die Review an eine Version gebunden ist', async () => {
             (db.query as jest.Mock)
+                .mockResolvedValueOnce({ rows: [{ session_id: SESSION_UUID }] })                                           // N1: pre-fetch session_id
                 .mockResolvedValueOnce({ rows: [{ ...FAKE_REVIEW, version_id: '11111111-2222-3333-4444-555555555555' }] }) // Review
                 .mockResolvedValueOnce({ rows: [] });                                                                       // M23: zugehörige Kommentare
 
@@ -375,7 +383,9 @@ describe('M9 — Peer Review Workflow', () => {
         };
 
         it('setzt Status auf in_review und gibt 200 zurück', async () => {
-            (db.query as jest.Mock).mockResolvedValueOnce({ rows: [CLAIMED_REVIEW] });
+            (db.query as jest.Mock)
+                .mockResolvedValueOnce({ rows: [{ session_id: SESSION_UUID }] }) // N1: pre-fetch session_id
+                .mockResolvedValueOnce({ rows: [CLAIMED_REVIEW] });
 
             const res = await request(app).post('/api/reviews/review-123/claim').send({});
 
@@ -393,7 +403,9 @@ describe('M9 — Peer Review Workflow', () => {
         });
 
         it('sendet einen Broadcast mit Typ "review.claimed" nach erfolgreichem Claim', async () => {
-            (db.query as jest.Mock).mockResolvedValueOnce({ rows: [CLAIMED_REVIEW] });
+            (db.query as jest.Mock)
+                .mockResolvedValueOnce({ rows: [{ session_id: SESSION_UUID }] }) // N1: pre-fetch session_id
+                .mockResolvedValueOnce({ rows: [CLAIMED_REVIEW] });
 
             await request(app).post('/api/reviews/review-123/claim').send({});
 

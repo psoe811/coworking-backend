@@ -3,6 +3,8 @@ import { addFeedback, claimReview, createReview, getReview } from './review.serv
 import { broadcastToSession } from '../websocket/controller';
 import { notifyReviewClaimed, notifyReviewCreated, notifyReviewFeedback } from '../notifications/notification.service';
 import { UUID_REGEX } from '../../utils/validation';
+import { db } from '../../config/db';
+import { checkSessionMembership } from '../../middleware/authorization';
 
 export const reviewRoutes = Router();
 
@@ -22,6 +24,11 @@ reviewRoutes.post('/reviews', async (req: Request, res: Response, next: NextFunc
                 res.status(400).json({ error: { message: 'versionId muss eine gültige UUID sein (oder leer lassen)', status: 400 } });
                 return;
             }
+        }
+
+        if (!await checkSessionMembership(requesterId, sessionId)) {
+            res.status(403).json({ error: { message: 'Kein Mitglied dieser Session', status: 403 } });
+            return;
         }
 
         const resolvedVersionId = (versionId && versionId !== '') ? versionId : undefined;
@@ -50,6 +57,16 @@ reviewRoutes.post('/reviews/:id/feedback', async (req: Request, res: Response, n
             return;
         }
 
+        const feedbackLookup = await db.query('SELECT session_id FROM reviews WHERE id = $1', [id]);
+        if (feedbackLookup.rows.length === 0) {
+            res.status(404).json({ error: { message: 'Review nicht gefunden', status: 404 } });
+            return;
+        }
+        if (!await checkSessionMembership(reviewerId, feedbackLookup.rows[0].session_id)) {
+            res.status(403).json({ error: { message: 'Kein Mitglied dieser Session', status: 403 } });
+            return;
+        }
+
         const review = await addFeedback(id, reviewerId, feedback);
 
         if (!review) {
@@ -72,6 +89,16 @@ reviewRoutes.post('/reviews/:id/claim', async (req: Request, res: Response, next
         const { id } = req.params;
         const reviewerId = req.user!.id;
 
+        const claimLookup = await db.query('SELECT session_id FROM reviews WHERE id = $1', [id]);
+        if (claimLookup.rows.length === 0) {
+            res.status(404).json({ error: { message: 'Review nicht gefunden oder nicht mehr offen', status: 404 } });
+            return;
+        }
+        if (!await checkSessionMembership(reviewerId, claimLookup.rows[0].session_id)) {
+            res.status(403).json({ error: { message: 'Kein Mitglied dieser Session', status: 403 } });
+            return;
+        }
+
         const review = await claimReview(id, reviewerId);
 
         if (!review) {
@@ -90,8 +117,18 @@ reviewRoutes.post('/reviews/:id/claim', async (req: Request, res: Response, next
 reviewRoutes.get('/reviews/:id', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
         const { id } = req.params;
-        const review = await getReview(id);
 
+        const sessionLookup = await db.query('SELECT session_id FROM reviews WHERE id = $1', [id]);
+        if (sessionLookup.rows.length === 0) {
+            res.status(404).json({ error: { message: 'Review nicht gefunden', status: 404 } });
+            return;
+        }
+        if (!await checkSessionMembership(req.user!.id, sessionLookup.rows[0].session_id)) {
+            res.status(403).json({ error: { message: 'Kein Mitglied dieser Session', status: 403 } });
+            return;
+        }
+
+        const review = await getReview(id);
         if (!review) {
             res.status(404).json({ error: { message: 'Review nicht gefunden', status: 404 } });
             return;

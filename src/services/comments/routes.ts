@@ -8,6 +8,7 @@ import { broadcastToSession } from '../websocket/controller';
 import { notifyCommentReply, notifyMentions, notifyNewComment } from '../notifications/notification.service';
 import { COMMENT_COLS } from './comments.repository';
 import { UUID_REGEX } from '../../utils/validation';
+import { checkSessionMembership, requireSessionMember } from '../../middleware/authorization';
 
 export const commentRoutes = Router();
 
@@ -25,7 +26,7 @@ export const commentRoutes = Router();
  * @returns {404} Session nicht gefunden (FK-Violation)
  * @returns {500} Datenbankfehler
  */
-commentRoutes.post('/sessions/:id/comments', async (req: Request, res: Response) => {
+commentRoutes.post('/sessions/:id/comments', requireSessionMember, async (req: Request, res: Response) => {
     const { id } = req.params;
     const { content, position, parent_id, review_id } = req.body;
     const author_id = req.user!.id;
@@ -130,7 +131,7 @@ commentRoutes.post('/sessions/:id/comments', async (req: Request, res: Response)
  * @returns {200} Array aller Kommentare der Session (leer wenn keine vorhanden)
  * @returns {500} Datenbankfehler
  */
-commentRoutes.get('/sessions/:id/comments', async (req: Request, res: Response) => {
+commentRoutes.get('/sessions/:id/comments', requireSessionMember, async (req: Request, res: Response) => {
     const { id } = req.params;
     const onlyOpen = req.query.resolved === 'false';
 
@@ -168,6 +169,10 @@ commentRoutes.patch('/comments/:id/resolve', async (req: Request, res: Response)
             res.status(404).json({ error: { message: 'Kommentar nicht gefunden', status: 404 } });
             return;
         }
+        if (!await checkSessionMembership(userId, existing.rows[0].session_id)) {
+            res.status(403).json({ error: { message: 'Kein Mitglied dieser Session', status: 403 } });
+            return;
+        }
         // Schon aufgelöst → idempotent: aktuellen Stand zurückgeben, kein erneuter Broadcast.
         if (existing.rows[0].resolved_at !== null) {
             res.json(existing.rows[0]);
@@ -198,11 +203,16 @@ commentRoutes.patch('/comments/:id/resolve', async (req: Request, res: Response)
  */
 commentRoutes.patch('/comments/:id/reopen', async (req: Request, res: Response) => {
     const { id } = req.params;
+    const userId = req.user!.id;
 
     try {
         const existing = await db.query(`SELECT ${COMMENT_COLS} FROM comments WHERE id = $1`, [id]);
         if (existing.rows.length === 0) {
             res.status(404).json({ error: { message: 'Kommentar nicht gefunden', status: 404 } });
+            return;
+        }
+        if (!await checkSessionMembership(userId, existing.rows[0].session_id)) {
+            res.status(403).json({ error: { message: 'Kein Mitglied dieser Session', status: 403 } });
             return;
         }
         // Schon offen → idempotent.

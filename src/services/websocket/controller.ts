@@ -4,6 +4,7 @@ import { setupWSConnection, setPersistence, docs as yjsDocs } from 'y-websocket/
 import { redis, subscriber } from '../../config/redis';
 import { db } from '../../config/db';
 import { validateToken } from '../../middleware/auth';
+import { checkSessionMembership } from '../../middleware/authorization';
 import { logger } from '../../config/logger';
 import * as Y from 'yjs';
 import { createVersion, pruneAutoVersions } from '../history/history.service';
@@ -237,6 +238,18 @@ export function setupWebSocketServer(server: Server): void {
       }
       (request as typeof request & { authUserId?: string; authUserName?: string }).authUserId = user.id;
       (request as typeof request & { authUserName?: string }).authUserName = user.name;
+
+      // N1: Mitgliedschaftsprüfung — nur Mitglieder dürfen die Session per WS öffnen
+      try {
+        if (!await checkSessionMembership(user.id, sessionId)) {
+          logger.warn({ sessionId, userId: user.id }, '[WS] N1: Kein Mitglied — abgelehnt');
+          socket.destroy();
+          return;
+        }
+      } catch {
+        socket.destroy();
+        return;
+      }
     }
 
     // Session-ID einmal extrahiert — für den connection-Handler weitergeben

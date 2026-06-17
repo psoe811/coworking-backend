@@ -1,5 +1,6 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { createVersion, getDiff, getHistory, getVersion } from './history.service';
+import { requireSessionMember } from '../../middleware/authorization';
 
 export const historyRoutes = Router();
 
@@ -8,7 +9,7 @@ export const historyRoutes = Router();
 // GET  /sessions/:id/history/:version     – einen bestimmten alten Stand laden
 // POST /sessions/:id/history              – neue Version manuell anlegen
 
-historyRoutes.get('/sessions/:id/history', async (req: Request, res: Response, next: NextFunction) => {
+historyRoutes.get('/sessions/:id/history', requireSessionMember, async (req: Request, res: Response, next: NextFunction) => {
     const sessionId = req.params.id;
     const MAX_LIMIT = 200;
     const limit  = req.query.limit  !== undefined ? Number(req.query.limit)  : 50;
@@ -27,7 +28,7 @@ historyRoutes.get('/sessions/:id/history', async (req: Request, res: Response, n
     }
 });
 
-historyRoutes.get('/sessions/:id/history/diff', async (req: Request, res: Response, next: NextFunction) => {
+historyRoutes.get('/sessions/:id/history/diff', requireSessionMember, async (req: Request, res: Response, next: NextFunction) => {
     const sessionId = req.params.id;
     const from = Number(req.query.from);
     const to   = Number(req.query.to);
@@ -51,7 +52,7 @@ historyRoutes.get('/sessions/:id/history/diff', async (req: Request, res: Respon
     }
 });
 
-historyRoutes.get('/sessions/:id/history/:version', async (req: Request, res: Response, next: NextFunction) => {
+historyRoutes.get('/sessions/:id/history/:version', requireSessionMember, async (req: Request, res: Response, next: NextFunction) => {
     const sessionId     = req.params.id;
     const versionNumber = Number(req.params.version);
 
@@ -74,7 +75,7 @@ historyRoutes.get('/sessions/:id/history/:version', async (req: Request, res: Re
     }
 });
 
-historyRoutes.post('/sessions/:id/history', async (req: Request, res: Response, next: NextFunction) => {
+historyRoutes.post('/sessions/:id/history', requireSessionMember, async (req: Request, res: Response, next: NextFunction) => {
     const sessionId = req.params.id;
     const content: string = typeof req.body.content === 'string' ? req.body.content : '';
 
