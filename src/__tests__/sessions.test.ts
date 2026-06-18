@@ -107,6 +107,44 @@ describe('M5 — Session Manager (REST)', () => {
     });
   });
 
+  describe('GET /api/sessions (Liste, H8)', () => {
+    beforeEach(() => {
+      (db.query as jest.Mock).mockReset();
+      (redis.scan as jest.Mock).mockReset().mockResolvedValue(['0', []]);
+    });
+
+    it('liefert Mitglieds-Sessions inkl. aktiver Nutzer je Session', async () => {
+      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [
+        { id: 's1', name: 'A', created_at: 't', role: 'owner' },
+        { id: 's2', name: 'B', created_at: 't', role: 'member' },
+      ] });
+      (redis.scan as jest.Mock)
+        .mockResolvedValueOnce(['0', ['presence:s1:dev-user:c1']]) // s1: 1 aktiv
+        .mockResolvedValueOnce(['0', []]);                          // s2: keiner
+
+      const res = await request(app).get('/api/sessions');
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveLength(2);
+      expect(res.body[0].active_users).toEqual(['dev-user']);
+      expect(res.body[1].active_users).toEqual([]);
+    });
+
+    it('?active=true filtert auf Sessions mit aktiven Nutzern', async () => {
+      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [
+        { id: 's1', name: 'A', created_at: 't', role: 'owner' },
+        { id: 's2', name: 'B', created_at: 't', role: 'member' },
+      ] });
+      (redis.scan as jest.Mock)
+        .mockResolvedValueOnce(['0', ['presence:s1:dev-user:c1']])
+        .mockResolvedValueOnce(['0', []]);
+
+      const res = await request(app).get('/api/sessions?active=true');
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveLength(1);
+      expect(res.body[0].id).toBe('s1');
+    });
+  });
+
   describe('GET /api/sessions/:id', () => {
     // Normalfall: Session existiert, aber gerade ist niemand per WebSocket verbunden.
     it('gibt Session mit leerer Nutzerliste zurück', async () => {

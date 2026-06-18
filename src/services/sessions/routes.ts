@@ -11,6 +11,20 @@ const INVITE_TTL_SECONDS = Number(process.env.INVITE_TTL_SECONDS ?? 7 * 24 * 360
 
 export const sessionRoutes = Router();
 
+// Aktive Nutzer einer Session aus den Redis-Präsenz-Keys (instanz-übergreifend, im
+// Gegensatz zu den reinen In-Memory-Zählern). Key-Format: presence:{sessionId}:{userId}:{connId}
+// — mehrere Tabs eines Nutzers erzeugen mehrere Keys, daher Deduplizierung über die userId.
+async function getActiveUsers(sessionId: string): Promise<string[]> {
+  const keys: string[] = [];
+  let cursor = '0';
+  do {
+    const [next, batch] = await redis.scan(cursor, 'MATCH', `presence:${sessionId}:*`, 'COUNT', 100);
+    keys.push(...batch);
+    cursor = next;
+  } while (cursor !== '0');
+  return [...new Set(keys.map((key) => key.split(':')[2]))];
+}
+
 // POST /sessions — neue Session erstellen
 sessionRoutes.post('/', async (req: Request, res: Response) => {
   const { name } = req.body;
@@ -73,7 +87,15 @@ sessionRoutes.get('/', async (req: Request, res: Response) => {
        ORDER BY s.created_at DESC`,
       [userId],
     );
-    res.json(rows);
+    // H8: aktive Nutzer je Session aus den Präsenz-Keys ergänzen (Dashboard-Übersicht).
+    const enriched = await Promise.all(
+      rows.map(async (s: { id: string }) => ({ ...s, active_users: await getActiveUsers(s.id) })),
+    );
+    // ?active=true → nur Sessions mit mindestens einem aktiven Nutzer.
+    const result = req.query.active === 'true'
+      ? enriched.filter((s) => s.active_users.length > 0)
+      : enriched;
+    res.json(result);
   } catch (error) {
     logger.error({ err: error }, '[Sessions] Übersicht Fehler');
     res.status(500).json({ error: { message: 'Interner Serverfehler', status: 500 } });
@@ -99,19 +121,8 @@ sessionRoutes.get('/:id', requireSessionMember, async (req: Request, res: Respon
 
     const session = sessionResult.rows[0];
 
-    // Aktive Nutzer aus presence-Keys lesen (Format: presence:{sessionId}:{userId}:{connId}).
-    // Ein Nutzer mit mehreren Tabs hat mehrere Keys — Set-Deduplizierung sorgt für Eindeutigkeit.
-    const presenceKeys: string[] = [];
-    let cursor = '0';
-    do {
-      const [nextCursor, batch] = await redis.scan(cursor, 'MATCH', `presence:${id}:*`, 'COUNT', 100);
-      presenceKeys.push(...batch);
-      cursor = nextCursor;
-    } while (cursor !== '0');
-
-    const activeUsers = [...new Set(
-      presenceKeys.map((key) => key.split(':')[2])
-    )];
+    // Aktive Nutzer aus den Redis-Präsenz-Keys (siehe getActiveUsers).
+    const activeUsers = await getActiveUsers(id);
 
     res.status(200).json({
       id: session.id,
