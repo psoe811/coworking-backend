@@ -39,11 +39,11 @@ import { db } from '../config/db';
 
 const FAKE_VERSION = {
   id: 'version-uuid-1',
-  sessionId: 'session-123',
-  versionNumber: 1,
+  session_id: 'session-123',
+  version_number: 1,
   content: 'SELECT * FROM users',
-  authorId: 'user-abc',
-  createdAt: new Date().toISOString(),
+  author_id: 'user-abc',
+  created_at: new Date().toISOString(),
 };
 
 // ── Route-Tests ────────────────────────────────────────────────────────────────
@@ -60,12 +60,12 @@ describe('M7 — Versionsverlauf (Routen)', () => {
         .send({ content: 'SELECT * FROM users' });
 
       expect(res.status).toBe(201);
-      expect(res.body.versionNumber).toBe(1);
+      expect(res.body.version_number).toBe(1);
       expect(res.body.content).toBe('SELECT * FROM users');
     });
 
-    it('verwendet req.user.id als authorId (aus authMiddleware)', async () => {
-      (createVersion as jest.Mock).mockResolvedValueOnce({ ...FAKE_VERSION, authorId: 'dev-user' });
+    it('verwendet req.user.id als author_id (aus authMiddleware)', async () => {
+      (createVersion as jest.Mock).mockResolvedValueOnce({ ...FAKE_VERSION, author_id: 'dev-user' });
 
       await request(app)
         .post('/api/sessions/session-123/history')
@@ -98,16 +98,16 @@ describe('M7 — Versionsverlauf (Routen)', () => {
     it('gibt die vollständige Versionsliste mit Autor und Zeitstempel zurück', async () => {
       (getHistory as jest.Mock).mockResolvedValueOnce([
         FAKE_VERSION,
-        { ...FAKE_VERSION, versionNumber: 2, content: 'SELECT id FROM users' },
+        { ...FAKE_VERSION, version_number: 2, content: 'SELECT id FROM users' },
       ]);
 
       const res = await request(app).get('/api/sessions/session-123/history');
 
       expect(res.status).toBe(200);
       expect(res.body).toHaveLength(2);
-      expect(res.body[0]).toHaveProperty('authorId');
-      expect(res.body[0]).toHaveProperty('createdAt');
-      expect(res.body[0]).toHaveProperty('versionNumber');
+      expect(res.body[0]).toHaveProperty('author_id');
+      expect(res.body[0]).toHaveProperty('created_at');
+      expect(res.body[0]).toHaveProperty('version_number');
     });
 
     it('gibt leeres Array zurück wenn noch keine Versionen gespeichert wurden', async () => {
@@ -156,7 +156,7 @@ describe('M7 — Versionsverlauf (Routen)', () => {
 
       expect(res.status).toBe(200);
       expect(res.body.content).toBe('SELECT * FROM users');
-      expect(res.body.versionNumber).toBe(1);
+      expect(res.body.version_number).toBe(1);
     });
 
     it('gibt 404 zurück wenn die Version nicht existiert', async () => {
@@ -284,10 +284,10 @@ describe('M7 — History Service (Logik)', () => {
     await svcCreate('s1', 'v3', 'user');
     const history = await svcHistory('s1');
 
-    expect(history.map((v: { versionNumber: number }) => v.versionNumber)).toEqual([1, 2, 3]);
+    expect(history.map((v: { version_number: number }) => v.version_number)).toEqual([1, 2, 3]);
   });
 
-  it('gespeicherte Version enthält authorId und createdAt als Date-Objekt', async () => {
+  it('gespeicherte Version enthält author_id und created_at als Date-Objekt', async () => {
     const createdAt = new Date();
     dbQuery
       .mockResolvedValueOnce({ rows: [] })  // BEGIN
@@ -298,8 +298,8 @@ describe('M7 — History Service (Logik)', () => {
     const { createVersion: svcCreate } = jest.requireActual('../services/history/history.service');
     const v = await svcCreate('session-meta', 'inhalt', 'author-xyz');
 
-    expect(v.authorId).toBe('author-xyz');
-    expect(v.createdAt).toBeInstanceOf(Date);
+    expect(v.author_id).toBe('author-xyz');
+    expect(v.created_at).toBeInstanceOf(Date);
   });
 
   it('getDiff markiert geänderte Zeilen korrekt mit + und -', async () => {
@@ -374,6 +374,6 @@ describe('M7 — History Service (Logik)', () => {
     const v2 = await svcVersion('session-multi', 2);
 
     expect(v2?.content).toBe('zweiter Stand');
-    expect(v2?.versionNumber).toBe(2);
+    expect(v2?.version_number).toBe(2);
   });
 });

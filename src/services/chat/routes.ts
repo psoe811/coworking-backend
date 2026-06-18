@@ -24,15 +24,15 @@ chatRoutes.post('/sessions/:id/chat', requireSessionMember, (req: Request, res: 
   }
 
   const message = {
-    sessionId: id,
-    userId: req.user!.id,
+    session_id: id,
+    user_id: req.user!.id,
     content: content.trim(),
     created_at: new Date().toISOString(),
   };
 
   // Persistenz best-effort (stört den Live-Chat nie). Promise.resolve macht es mock-/undefined-sicher.
   void Promise.resolve(
-    db.query(`INSERT INTO chat_messages (session_id, user_id, content) VALUES ($1, $2, $3)`, [id, message.userId, message.content]),
+    db.query(`INSERT INTO chat_messages (session_id, user_id, content) VALUES ($1, $2, $3)`, [id, message.user_id, message.content]),
   ).catch((err) => logger.error({ err, sessionId: id }, '[Chat] Persistenz Fehler'));
 
   broadcastToSession(id, { type: 'chat.message', payload: message });
@@ -48,7 +48,7 @@ chatRoutes.get('/sessions/:id/chat', requireSessionMember, async (req: Request, 
     const limit = Math.min(Math.max(Number(req.query.limit ?? 50), 1), 200);
     const offset = Math.max(Number(req.query.offset ?? 0), 0);
     const { rows } = await db.query(
-      `SELECT id, session_id AS "sessionId", user_id AS "userId", content, created_at
+      `SELECT id, session_id, user_id, content, created_at
        FROM chat_messages WHERE session_id = $1
        ORDER BY created_at DESC LIMIT $2 OFFSET $3`,
       [req.params.id, limit, offset],

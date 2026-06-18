@@ -27,7 +27,7 @@ describe('WP3 — Session-Chat', () => {
     const res = await request(app).post('/api/sessions/s1/chat').send({ content: 'hallo team' });
     expect(res.status).toBe(200);
     expect(res.body.content).toBe('hallo team');
-    expect(res.body.userId).toBe('dev-user');
+    expect(res.body.user_id).toBe('dev-user');
     // broadcastToSession → redis.publish auf den Session-Kanal
     expect(redis.publish as jest.Mock).toHaveBeenCalledWith(
       'session:s1:events',
@@ -42,7 +42,7 @@ describe('WP3 — Session-Chat', () => {
 
   it('GET /api/sessions/:id/chat → 200 mit Verlauf (C5)', async () => {
     (db.query as jest.Mock).mockResolvedValueOnce({ rows: [
-      { id: 'm1', sessionId: 's1', userId: 'dev-user', content: 'hallo', created_at: new Date('2026-06-17T10:00:00.000Z') },
+      { id: 'm1', session_id: 's1', user_id: 'dev-user', content: 'hallo', created_at: new Date('2026-06-17T10:00:00.000Z') },
     ] });
     const res = await request(app).get('/api/sessions/s1/chat');
     expect(res.status).toBe(200);

@@ -1,22 +1,23 @@
 import { db } from '../../config/db';
 
+// REST-Antwortform: snake_case (einheitlich mit comments/reviews/sessions/participants).
 type Version = {
     id: string;
-    sessionId: string;
-    versionNumber: number;
+    session_id: string;
+    version_number: number;
     content: string;
-    authorId: string;
-    createdAt: Date;
+    author_id: string;
+    created_at: Date;
 };
 
 function rowToVersion(row: Record<string, unknown>): Version {
     return {
-        id:            String(row.id),
-        sessionId:     String(row.session_id),
-        versionNumber: Number(row.version_number),
-        content:       String(row.content),
-        authorId:      String(row.author_id),
-        createdAt:     row.created_at as Date,
+        id:             String(row.id),
+        session_id:     String(row.session_id),
+        version_number: Number(row.version_number),
+        content:        String(row.content),
+        author_id:      String(row.author_id),
+        created_at:     row.created_at as Date,
     };
 }
 
