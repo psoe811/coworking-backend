@@ -1,0 +1,167 @@
+-- ============================================================================
+-- schema.sql — KONSOLIDIERTE REFERENZ des End-Schemas (Stand: Migrationen 001–021)
+-- ============================================================================
+-- NUR ZUM LESEN / ONBOARDING. Diese Datei wird NICHT ausgeführt:
+-- der Migrations-Runner (db/migrate.ts) liest ausschließlich db/migrations/.
+-- Quelle der Wahrheit bleiben die Migrationen in db/migrations/ — diese Datei
+-- ist ein menschenlesbarer Schnappschuss „wie sähe die DB von Null gebaut aus",
+-- ohne die historischen Umwege (z. B. history.snapshot anlegen→löschen,
+-- reviews über 4 Migrationen). Bei neuen Migrationen hier nachziehen.
+--
+-- Reihenfolge ist FK-korrekt (Ziel-Tabellen zuerst): sessions → documents →
+-- history → reviews → comments → übrige session-bezogene Tabellen.
+-- ============================================================================
+
+CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+
+-- Wurzel: Projekt/Session. Alle anderen Tabellen hängen per ON DELETE CASCADE daran.
+CREATE TABLE IF NOT EXISTS sessions (
+    id                            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name                          VARCHAR(255) NOT NULL,
+    created_by                    VARCHAR(255) NOT NULL,
+    created_at                    TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    comments_hidden_for_reviewers BOOLEAN      NOT NULL DEFAULT false   -- 020
+);
+
+-- 1:1 zu sessions: der persistierte Yjs-Dokument-Snapshot.
+CREATE TABLE IF NOT EXISTS documents (
+    id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    session_id       UUID NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    content_snapshot BYTEA,
+    version          INTEGER NOT NULL DEFAULT 0,
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT documents_session_id_unique UNIQUE (session_id)          -- 004 (liefert den Index)
+);
+
+-- Versionsverlauf (M7). snapshot-Spalte aus 001 wurde in 006 entfernt.
+CREATE TABLE IF NOT EXISTS history (
+    id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    session_id     UUID NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    diff           JSONB,
+    author_id      VARCHAR(255) NOT NULL,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    version_number INTEGER NOT NULL DEFAULT 0,                          -- 003
+    content        TEXT    NOT NULL DEFAULT ''                          -- 003
+);
+
+-- Peer-Review (vor comments, da comments.review_id darauf zeigt).
+CREATE TABLE IF NOT EXISTS reviews (
+    id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    session_id   UUID NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    reviewer_id  VARCHAR(255),                                          -- 001 NOT NULL → 002 nullable (unclaimed möglich)
+    requester_id VARCHAR(255) NOT NULL,                                 -- 002 add → 007 NOT NULL
+    status       VARCHAR(50) NOT NULL DEFAULT 'offen'
+                 CHECK (status IN ('offen', 'in_review', 'abgeschlossen')),
+    feedback     TEXT,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    version_id   UUID REFERENCES history(id) ON DELETE SET NULL         -- 008
+);
+
+-- Kommentare/Threads (M8/M18/M23).
+CREATE TABLE IF NOT EXISTS comments (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    session_id  UUID NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    author_id   VARCHAR(255) NOT NULL,
+    content     TEXT NOT NULL,
+    position    JSONB,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    parent_id   UUID REFERENCES comments(id) ON DELETE CASCADE,         -- 010 (Antworten, eine Ebene)
+    resolved_at TIMESTAMPTZ,                                            -- 010
+    resolved_by VARCHAR(255),                                           -- 010
+    review_id   UUID REFERENCES reviews(id) ON DELETE SET NULL          -- 013
+);
+
+-- M17: dauerhafte Benachrichtigungen ("Briefkasten").
+CREATE TABLE IF NOT EXISTS notifications (
+    id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id    VARCHAR(255) NOT NULL,
+    session_id UUID REFERENCES sessions(id) ON DELETE CASCADE,
+    type       VARCHAR(50) NOT NULL,
+    ref_id     UUID,
+    read_at    TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- M17-Extra: "seit deinem letzten Besuch".
+CREATE TABLE IF NOT EXISTS session_views (
+    user_id      VARCHAR(255) NOT NULL,
+    session_id   UUID NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (user_id, session_id)
+);
+
+-- N1: Mitgliedschaft + Rolle (CHECK aus 017).
+CREATE TABLE IF NOT EXISTS session_members (
+    session_id UUID         NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    user_id    VARCHAR(255) NOT NULL,
+    role       VARCHAR(20)  NOT NULL DEFAULT 'member',
+    added_at   TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (session_id, user_id),
+    CONSTRAINT session_members_role_chk
+        CHECK (role IN ('owner', 'member', 'reviewer', 'viewer'))       -- 017
+);
+
+-- Punkt 2: persistente Autorschaft (Yjs-ClientID → Nutzer).
+CREATE TABLE IF NOT EXISTS session_participants (
+    session_id   UUID         NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    client_id    BIGINT       NOT NULL,                                 -- Yjs-uint32 → BIGINT
+    user_id      VARCHAR(255) NOT NULL,
+    name         VARCHAR(255),
+    color        VARCHAR(16),
+    last_seen_at TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (session_id, client_id)
+);
+
+-- Punkt 3: nachlesbarer Schicht-2-Change-Feed (+ why aus 018).
+CREATE TABLE IF NOT EXISTS change_log (
+    id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    session_id   UUID NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    who_user_id  VARCHAR(255) NOT NULL,
+    who_name     VARCHAR(255),
+    what         VARCHAR(16)  NOT NULL,                                 -- insert | delete | format
+    where_index  INTEGER      NOT NULL,
+    where_length INTEGER      NOT NULL,
+    severity     VARCHAR(16),                                           -- NULL = Feed; info|warning = Konflikt
+    created_at   TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    why_kind     VARCHAR(16),                                           -- 018: 'comment' | 'review'
+    why_ref      UUID                                                   -- 018
+);
+
+-- C5: Session-Chat-Verlauf.
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    session_id UUID NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    user_id    VARCHAR(255) NOT NULL,
+    content    TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- H7: Aufgaben-/Zuständigkeits-Ebene.
+CREATE TABLE IF NOT EXISTS session_tasks (
+    id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    session_id       UUID NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    title            TEXT NOT NULL,
+    description      TEXT,
+    assignee_user_id VARCHAR(255),
+    status           VARCHAR(20) NOT NULL DEFAULT 'open'
+                     CHECK (status IN ('open', 'in_progress', 'done')),
+    created_by       VARCHAR(255) NOT NULL,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- ── Indizes (End-Stand nach Bereinigung in 009) ─────────────────────────────
+-- documents: kein eigener session_id-Index — der UNIQUE-Constraint liefert ihn.
+CREATE INDEX IF NOT EXISTS idx_history_session_id        ON history(session_id);
+CREATE INDEX IF NOT EXISTS idx_history_version           ON history(session_id, version_number);
+CREATE INDEX IF NOT EXISTS idx_reviews_session_id        ON reviews(session_id);
+CREATE INDEX IF NOT EXISTS idx_reviews_version_id        ON reviews(version_id);
+CREATE INDEX IF NOT EXISTS idx_comments_session_id       ON comments(session_id);
+CREATE INDEX IF NOT EXISTS idx_comments_parent           ON comments(session_id, parent_id);
+CREATE INDEX IF NOT EXISTS idx_comments_review           ON comments(review_id);
+CREATE INDEX IF NOT EXISTS idx_notifications_user_unread ON notifications(user_id, read_at);
+CREATE INDEX IF NOT EXISTS idx_session_members_user      ON session_members(user_id);
+CREATE INDEX IF NOT EXISTS idx_participants_user         ON session_participants(session_id, user_id);
+CREATE INDEX IF NOT EXISTS idx_change_log_session_time   ON change_log(session_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_chat_session_time         ON chat_messages(session_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_session_tasks_session     ON session_tasks(session_id);
