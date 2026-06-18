@@ -15,11 +15,6 @@ declare module 'y-websocket/bin/utils' {
     provider: unknown;
   } | null): void;
 
-  export function getPersistence(): unknown;
-
-  /** Gibt das aktuell im Speicher gehaltene Y.Doc für einen docName zurück (undefined wenn nicht geladen). */
-  export function getDoc(docName: string, gc?: boolean): Doc | undefined;
-
   /** Alle aktuell geladenen Y.Docs (docName → Doc). */
   export const docs: Map<string, Doc>;
 }
