@@ -80,6 +80,29 @@ subscriber.on('message', (channel: string, message: string) => {
   });
 });
 
+// ── Snapshot-Persistenz (eine Quelle) ───────────────────
+// Kodiert den Yjs-Stand und schreibt ihn nach Redis (Cache) + PostgreSQL (dauerhaft).
+// UPSERT, damit auch eine erstmals genutzte Session (noch kein documents-Eintrag)
+// korrekt gespeichert wird (reines UPDATE träfe 0 Zeilen).
+// bumpVersion=true erhöht documents.version — nur für den finalen writeState-Snapshot
+// beim Trennen der letzten Verbindung; laufende Saves (Debounce, Shutdown-Flush) lassen
+// die Version unverändert. Wirft bei Fehlern — der Aufrufer loggt kontextspezifisch.
+async function persistSnapshot(sessionId: string, ydoc: Y.Doc, bumpVersion = false): Promise<void> {
+  const snapshot = Buffer.from(Y.encodeStateAsUpdate(ydoc));
+  await Promise.all([
+    redis.set(`session:${sessionId}:snapshot`, snapshot, 'EX', REDIS_SNAPSHOT_TTL),
+    db.query(
+      `INSERT INTO documents (session_id, content_snapshot, version, updated_at)
+       VALUES ($1, $2, 1, NOW())
+       ON CONFLICT (session_id) DO UPDATE
+         SET content_snapshot = EXCLUDED.content_snapshot,
+             version          = ${bumpVersion ? 'documents.version + 1' : 'documents.version'},
+             updated_at       = NOW()`,
+      [sessionId, snapshot]
+    ),
+  ]);
+}
+
 // ── M6 — Persistenz einrichten ──────────────────────────
 setPersistence({
   provider: null,
@@ -156,21 +179,7 @@ setPersistence({
 
       const timer = setTimeout(async () => {
         try {
-          const snapshot = Buffer.from(Y.encodeStateAsUpdate(ydoc));
-          await Promise.all([
-            redis.set(`session:${sessionId}:snapshot`, snapshot, 'EX', REDIS_SNAPSHOT_TTL),
-            db.query(
-              // UPSERT statt reinem UPDATE: wenn noch kein documents-Eintrag existiert
-              // (erste Nutzung einer Session), würde ein reines UPDATE 0 Zeilen treffen
-              // und den Snapshot still verlieren. INSERT ON CONFLICT erstellt den Eintrag.
-              `INSERT INTO documents (session_id, content_snapshot, version, updated_at)
-               VALUES ($2, $1, 1, NOW())
-               ON CONFLICT (session_id) DO UPDATE
-                 SET content_snapshot = EXCLUDED.content_snapshot,
-                     updated_at       = NOW()`,
-              [snapshot, sessionId]
-            ),
-          ]);
+          await persistSnapshot(sessionId, ydoc);
           logger.info({ sessionId }, '[M6] Debounce-Snapshot gespeichert');
         } catch (err) {
           logger.error({ err, sessionId }, '[M6] Debounce-Snapshot Fehler');
@@ -186,19 +195,7 @@ setPersistence({
   // Letzter Snapshot wenn die letzte Verbindung einer Session getrennt wird
   writeState: async (sessionId: string, ydoc: Y.Doc) => {
     try {
-      const snapshot = Buffer.from(Y.encodeStateAsUpdate(ydoc));
-      await Promise.all([
-        redis.set(`session:${sessionId}:snapshot`, snapshot, 'EX', REDIS_SNAPSHOT_TTL),
-        db.query(
-          `INSERT INTO documents (session_id, content_snapshot, version, updated_at)
-           VALUES ($1, $2, 1, NOW())
-           ON CONFLICT (session_id) DO UPDATE
-             SET content_snapshot = $2,
-                 version          = documents.version + 1,
-                 updated_at       = NOW()`,
-          [sessionId, snapshot]
-        ),
-      ]);
+      await persistSnapshot(sessionId, ydoc, true); // finaler Snapshot erhöht die Version
       logger.info({ sessionId }, '[M6] Finaler Snapshot gespeichert');
     } catch (err) {
       logger.error({ err, sessionId }, '[M6] Speichern Fehler');
@@ -400,18 +397,7 @@ export async function closeWebSocketServer(): Promise<void> {
     flushPromises.push(
       (async () => {
         try {
-          const snapshot = Buffer.from(Y.encodeStateAsUpdate(ydoc));
-          await Promise.all([
-            redis.set(`session:${sessionId}:snapshot`, snapshot, 'EX', REDIS_SNAPSHOT_TTL),
-            db.query(
-              `INSERT INTO documents (session_id, content_snapshot, version, updated_at)
-               VALUES ($2, $1, 1, NOW())
-               ON CONFLICT (session_id) DO UPDATE
-                 SET content_snapshot = EXCLUDED.content_snapshot,
-                     updated_at       = NOW()`,
-              [snapshot, sessionId]
-            ),
-          ]);
+          await persistSnapshot(sessionId, ydoc);
           logger.info({ sessionId }, '[Shutdown] Snapshot gespeichert');
         } catch (err) {
           logger.error({ err, sessionId }, '[Shutdown] Snapshot-Fehler');
