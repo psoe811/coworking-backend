@@ -19,6 +19,7 @@ import { exportRoutes } from './services/export/routes';
 import { chatRoutes } from './services/chat/routes';
 import { participantRoutes } from './services/participants/routes';
 import { changelogRoutes } from './services/changelog/routes';
+import { taskRoutes } from './services/tasks/routes';
 import { healthRoutes } from './services/health/routes';
 import { authMiddleware } from './middleware/auth';
 import { errorHandler } from './middleware/errorHandler';
@@ -97,6 +98,7 @@ app.use('/api', exportRoutes);
 app.use('/api', chatRoutes);
 app.use('/api', participantRoutes);
 app.use('/api', changelogRoutes);
+app.use('/api', taskRoutes);
 
 // ── Fehlerbehandlung ──────────────────────────────────────────────────────────
 

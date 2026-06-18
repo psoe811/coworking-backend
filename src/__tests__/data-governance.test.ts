@@ -52,6 +52,8 @@ describe('M21 — DSGVO-Anonymisierung (anonymizeUser)', () => {
       .mockResolvedValueOnce({ rowCount: 5 })    // change_log UPDATE (Punkt 3)
       .mockResolvedValueOnce({ rowCount: 2 })    // session_participants UPDATE (Punkt 2)
       .mockResolvedValueOnce({ rowCount: 7 })    // chat_messages UPDATE (C5)
+      .mockResolvedValueOnce({ rowCount: 3 })    // session_tasks created_by UPDATE (H7)
+      .mockResolvedValueOnce({ rowCount: 1 })    // session_tasks assignee_user_id UPDATE (H7)
       .mockResolvedValueOnce({});                // COMMIT
 
     const result = await anonymizeUser('user-x');
@@ -63,6 +65,7 @@ describe('M21 — DSGVO-Anonymisierung (anonymizeUser)', () => {
       session_members_deleted: 1,
       change_log: 5, session_participants: 2,
       chat_messages: 7,
+      session_tasks_created: 3, session_tasks_assigned: 1,
     });
     // Transaktion korrekt geklammert
     expect((db.query as jest.Mock).mock.calls[0][0]).toBe('BEGIN');

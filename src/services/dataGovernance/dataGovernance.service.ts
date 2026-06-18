@@ -59,6 +59,8 @@ export interface AnonymizeResult {
   change_log: number;
   session_participants: number;
   chat_messages: number;
+  session_tasks_created: number;
+  session_tasks_assigned: number;
 }
 
 export async function anonymizeUser(userId: string, placeholder: string = ANON_PLACEHOLDER): Promise<AnonymizeResult> {
@@ -84,6 +86,9 @@ export async function anonymizeUser(userId: string, placeholder: string = ANON_P
     const participants      = await client.query(`UPDATE session_participants SET user_id = $2, name = NULL WHERE user_id = $1`, [userId, placeholder]);
     // C5 — Session-Chat: Autor anonymisieren (Nachricht bleibt im Verlauf, wie bei Kommentaren).
     const chatMessages      = await client.query(`UPDATE chat_messages SET user_id = $2 WHERE user_id = $1`, [userId, placeholder]);
+    // H7 — Aufgaben: Ersteller und Zugewiesenen anonymisieren (Aufgaben bleiben erhalten).
+    const tasksCreated      = await client.query(`UPDATE session_tasks SET created_by = $2 WHERE created_by = $1`, [userId, placeholder]);
+    const tasksAssigned     = await client.query(`UPDATE session_tasks SET assignee_user_id = $2 WHERE assignee_user_id = $1`, [userId, placeholder]);
 
     await client.query('COMMIT');
 
@@ -100,6 +105,8 @@ export async function anonymizeUser(userId: string, placeholder: string = ANON_P
       change_log:              changeLog.rowCount ?? 0,
       session_participants:    participants.rowCount ?? 0,
       chat_messages:           chatMessages.rowCount ?? 0,
+      session_tasks_created:   tasksCreated.rowCount ?? 0,
+      session_tasks_assigned:  tasksAssigned.rowCount ?? 0,
     };
     logger.info({ userId, result }, '[M21] DSGVO-Anonymisierung abgeschlossen');
     return result;

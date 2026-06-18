@@ -87,3 +87,11 @@ export async function ensureFeedbackRole(userId: string, sessionId: string, res:
   res.status(403).json({ error: { message: 'Keine Berechtigung (Rolle) für diese Aktion', status: 403 } });
   return false;
 }
+
+// Wie requireModelEditor (owner/member), aber für Routen mit erst zur Laufzeit
+// aufgelöster Session-ID. Antwortet bei fehlender Berechtigung selbst mit 403, sonst true.
+export async function ensureModelEditor(userId: string, sessionId: string, res: Response): Promise<boolean> {
+  if (canEditModel(await getSessionRole(userId, sessionId))) return true;
+  res.status(403).json({ error: { message: 'Keine Berechtigung (Rolle) für diese Aktion', status: 403 } });
+  return false;
+}

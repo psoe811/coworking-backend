@@ -74,7 +74,8 @@ describe('WP2 — Nutzer-Export (DSGVO Art. 15)', () => {
       .mockResolvedValueOnce({ rows: [{ id: 'r1', status: 'offen' }] })            // reviews
       .mockResolvedValueOnce({ rows: [{ id: 'n1', type: 'mention' }] })            // notifications
       .mockResolvedValueOnce({ rows: [{ session_id: 's1', last_seen_at: 't' }] })  // session_views
-      .mockResolvedValueOnce({ rows: [{ id: 'm1', session_id: 's1', content: 'hi' }] }); // chat_messages
+      .mockResolvedValueOnce({ rows: [{ id: 'm1', session_id: 's1', content: 'hi' }] }) // chat_messages
+      .mockResolvedValueOnce({ rows: [{ id: 't1', session_id: 's1', title: 'Aufgabe', status: 'open' }] }); // tasks
 
     const res = await request(app).get('/api/me/export');
     expect(res.status).toBe(200);
@@ -85,6 +86,7 @@ describe('WP2 — Nutzer-Export (DSGVO Art. 15)', () => {
     expect(res.body.notifications).toHaveLength(1);
     expect(res.body.session_views).toHaveLength(1);
     expect(res.body.chat_messages).toHaveLength(1);
+    expect(res.body.tasks).toHaveLength(1);
     expect(res.body).toHaveProperty('exported_at');
   });
 });
