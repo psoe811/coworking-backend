@@ -7,6 +7,9 @@
 // ░░ ERWEITERN ░░  = nur die Interfaces `ModelNode`/`ModelEdge` unten anpassen (ein paar Zeilen).
 // Die Helfer kopieren Felder GENERISCH (Object.entries) → sie müssen NICHT geändert werden,
 // wenn ein Feld dazukommt.
+//
+// HINWEIS: Dieses Modul ist bewusst NICHT serverseitig verdrahtet — es ist der
+// FE-/Sync-Vertrag und wird mit M11 aktiv. Kein toter Code, nicht entfernen.
 import * as Y from 'yjs';
 
 // ── Eine Quelle der Wahrheit: wo im Y.Doc liegt was ───────────────────────────
