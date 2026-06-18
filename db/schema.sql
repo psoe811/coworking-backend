@@ -45,15 +45,16 @@ CREATE TABLE IF NOT EXISTS history (
 );
 
 -- Peer-Review (vor comments, da comments.review_id darauf zeigt).
+-- Spalten-Reihenfolge spiegelt die Migrationshistorie (requester_id/version_id nachträglich angehängt).
 CREATE TABLE IF NOT EXISTS reviews (
     id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     session_id   UUID NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     reviewer_id  VARCHAR(255),                                          -- 001 NOT NULL → 002 nullable (unclaimed möglich)
-    requester_id VARCHAR(255) NOT NULL,                                 -- 002 add → 007 NOT NULL
     status       VARCHAR(50) NOT NULL DEFAULT 'offen'
                  CHECK (status IN ('offen', 'in_review', 'abgeschlossen')),
     feedback     TEXT,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    requester_id VARCHAR(255) NOT NULL,                                 -- 002 add → 007 NOT NULL
     version_id   UUID REFERENCES history(id) ON DELETE SET NULL         -- 008
 );
 
