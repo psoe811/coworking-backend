@@ -100,11 +100,8 @@ commentRoutes.post('/sessions/:id/comments', requireFeedback, async (req: Reques
         );
 
         const newComment = result.rows[0];
-        // Antworten lösen comment.replied aus, Wurzelkommentare wie bisher new_comment.
-        broadcastToSession(id, {
-            type: newComment.parent_id ? 'comment.replied' : 'new_comment',
-            payload: newComment,
-        });
+        // Erstellung (Wurzel oder Antwort) → EIN Event; das FE unterscheidet über payload.parent_id.
+        broadcastToSession(id, { type: 'comment.created', payload: newComment });
         // M17: dauerhafte Benachrichtigung (best-effort, blockiert die Antwort nicht).
         if (newComment.parent_id) void notifyCommentReply(newComment);
         else void notifyNewComment(newComment);
@@ -190,7 +187,7 @@ commentRoutes.patch('/comments/:id/resolve', async (req: Request, res: Response)
             [id, userId]
         );
         const updated = result.rows[0];
-        broadcastToSession(updated.session_id, { type: 'comment.resolved', payload: updated });
+        broadcastToSession(updated.session_id, { type: 'comment.updated', payload: updated }); // resolved
         res.json(updated);
     } catch (err) {
         logger.error({ err, commentId: id }, '[Comments] Fehler beim Auflösen');
@@ -229,7 +226,7 @@ commentRoutes.patch('/comments/:id/reopen', async (req: Request, res: Response) 
             [id]
         );
         const updated = result.rows[0];
-        broadcastToSession(updated.session_id, { type: 'comment.reopened', payload: updated });
+        broadcastToSession(updated.session_id, { type: 'comment.updated', payload: updated }); // reopened
         res.json(updated);
     } catch (err) {
         logger.error({ err, commentId: id }, '[Comments] Fehler beim Wiederöffnen');
@@ -270,7 +267,7 @@ commentRoutes.delete('/comments/:id', async (req: Request, res: Response) => {
 
         // Schritt 3: Kommentar löschen und alle Clients der Session benachrichtigen
         await db.query(`DELETE FROM comments WHERE id = $1`, [id]);
-        broadcastToSession(existing.rows[0].session_id, { type: 'comment_deleted', payload: { id } });
+        broadcastToSession(existing.rows[0].session_id, { type: 'comment.deleted', payload: { id } });
         res.status(204).send();
     } catch (err) {
         logger.error({ err, commentId: id }, '[Comments] Fehler beim Löschen');

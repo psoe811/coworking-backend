@@ -92,7 +92,7 @@ describe('M8 — Kommentar-Service (REST)', () => {
 
       expect(broadcastToSession).toHaveBeenCalledWith(
         'session-uuid-456',
-        expect.objectContaining({ type: 'new_comment', payload: FAKE_COMMENT })
+        expect.objectContaining({ type: 'comment.created', payload: FAKE_COMMENT })
       );
     });
 
@@ -209,7 +209,7 @@ describe('M8 — Kommentar-Service (REST)', () => {
       await request(app).delete('/api/comments/comment-uuid-123');
 
       expect(broadcastToSession).toHaveBeenCalledWith('session-uuid-456', {
-        type: 'comment_deleted',
+        type: 'comment.deleted',
         payload: { id: 'comment-uuid-123' },
       });
     });
@@ -292,7 +292,7 @@ describe('M8 — Kommentar-Service (REST)', () => {
     const ROOT_PARENT = { session_id: 'session-uuid-456', parent_id: null };
     const FAKE_REPLY = { ...FAKE_COMMENT, id: 'reply-uuid-1', content: 'Antwort', parent_id: PARENT_ID };
 
-    it('erstellt eine Antwort (parent_id) und löst comment.replied aus', async () => {
+    it('erstellt eine Antwort (parent_id) und löst comment.created mit parent_id aus', async () => {
       (db.query as jest.Mock)
         .mockResolvedValueOnce({ rows: [ROOT_PARENT] })   // parent-Existenzprüfung
         .mockResolvedValueOnce({ rows: [FAKE_REPLY] });    // INSERT
@@ -305,7 +305,7 @@ describe('M8 — Kommentar-Service (REST)', () => {
       expect(res.body.parent_id).toBe(PARENT_ID);
       expect(broadcastToSession).toHaveBeenCalledWith(
         'session-uuid-456',
-        expect.objectContaining({ type: 'comment.replied' })
+        expect.objectContaining({ type: 'comment.created', payload: expect.objectContaining({ parent_id: PARENT_ID }) })
       );
     });
 
@@ -355,7 +355,7 @@ describe('M8 — Kommentar-Service (REST)', () => {
     const OPEN = { ...FAKE_COMMENT, parent_id: null, resolved_at: null, resolved_by: null };
     const RESOLVED = { ...OPEN, resolved_at: '2026-05-15T11:00:00.000Z', resolved_by: 'dev-user' };
 
-    it('markiert einen Kommentar als erledigt (comment.resolved)', async () => {
+    it('markiert einen Kommentar als erledigt (comment.updated, resolved_at gesetzt)', async () => {
       (db.query as jest.Mock)
         .mockResolvedValueOnce({ rows: [OPEN] })       // SELECT existing
         .mockResolvedValueOnce({ rows: [RESOLVED] });  // UPDATE
@@ -366,7 +366,7 @@ describe('M8 — Kommentar-Service (REST)', () => {
       expect(res.body.resolved_at).not.toBeNull();
       expect(broadcastToSession).toHaveBeenCalledWith(
         'session-uuid-456',
-        expect.objectContaining({ type: 'comment.resolved' })
+        expect.objectContaining({ type: 'comment.updated', payload: expect.objectContaining({ resolved_at: RESOLVED.resolved_at }) })
       );
     });
 
@@ -387,7 +387,7 @@ describe('M8 — Kommentar-Service (REST)', () => {
       expect(res.status).toBe(404);
     });
 
-    it('öffnet einen aufgelösten Kommentar wieder (comment.reopened)', async () => {
+    it('öffnet einen aufgelösten Kommentar wieder (comment.updated, resolved_at null)', async () => {
       (db.query as jest.Mock)
         .mockResolvedValueOnce({ rows: [RESOLVED] })   // SELECT existing
         .mockResolvedValueOnce({ rows: [OPEN] });      // UPDATE
@@ -398,7 +398,7 @@ describe('M8 — Kommentar-Service (REST)', () => {
       expect(res.body.resolved_at).toBeNull();
       expect(broadcastToSession).toHaveBeenCalledWith(
         'session-uuid-456',
-        expect.objectContaining({ type: 'comment.reopened' })
+        expect.objectContaining({ type: 'comment.updated', payload: expect.objectContaining({ resolved_at: null }) })
       );
     });
   });

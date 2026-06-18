@@ -114,7 +114,7 @@ describe('N4 — WebSocket Controller', () => {
     });
 
     it('serialisiert beliebige Objekte korrekt als JSON', () => {
-      const data = { type: 'new_comment', id: 'c1', text: 'Test' };
+      const data = { type: 'comment.created', id: 'c1', text: 'Test' };
       broadcastToSession(SESSION_B, data);
 
       expect(redis.publish).toHaveBeenCalledWith(
