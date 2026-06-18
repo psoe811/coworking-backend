@@ -96,7 +96,7 @@ exportRoutes.get('/sessions/:id/export', requireSessionMember, async (req: Reque
 exportRoutes.get('/me/export', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const userId = req.user!.id;
-    const [sessions, comments, reviews, notifications, views] = await Promise.all([
+    const [sessions, comments, reviews, notifications, views, chat] = await Promise.all([
       db.query('SELECT id, name, created_at FROM sessions WHERE created_by = $1 ORDER BY created_at ASC', [userId]),
       db.query('SELECT id, session_id, content, created_at FROM comments WHERE author_id = $1 ORDER BY created_at ASC', [userId]),
       db.query(
@@ -105,6 +105,7 @@ exportRoutes.get('/me/export', async (req: Request, res: Response, next: NextFun
       ),
       db.query('SELECT id, session_id, type, ref_id, read_at, created_at FROM notifications WHERE user_id = $1 ORDER BY created_at ASC', [userId]),
       db.query('SELECT session_id, last_seen_at FROM session_views WHERE user_id = $1', [userId]),
+      db.query('SELECT id, session_id, content, created_at FROM chat_messages WHERE user_id = $1 ORDER BY created_at ASC', [userId]),
     ]);
 
     res.json({
@@ -114,6 +115,7 @@ exportRoutes.get('/me/export', async (req: Request, res: Response, next: NextFun
       reviews: reviews.rows,
       notifications: notifications.rows,
       session_views: views.rows,
+      chat_messages: chat.rows,
       exported_at: new Date().toISOString(),
     });
   } catch (err) {

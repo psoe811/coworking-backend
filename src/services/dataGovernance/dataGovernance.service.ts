@@ -58,6 +58,7 @@ export interface AnonymizeResult {
   session_members_deleted: number;
   change_log: number;
   session_participants: number;
+  chat_messages: number;
 }
 
 export async function anonymizeUser(userId: string, placeholder: string = ANON_PLACEHOLDER): Promise<AnonymizeResult> {
@@ -81,6 +82,8 @@ export async function anonymizeUser(userId: string, placeholder: string = ANON_P
     // Punkt 2/3-Tabellen: Autorschafts-Brücke und Change-Feed anonymisieren (Rows bleiben konsistent erhalten).
     const changeLog         = await client.query(`UPDATE change_log SET who_user_id = $2, who_name = NULL WHERE who_user_id = $1`, [userId, placeholder]);
     const participants      = await client.query(`UPDATE session_participants SET user_id = $2, name = NULL WHERE user_id = $1`, [userId, placeholder]);
+    // C5 — Session-Chat: Autor anonymisieren (Nachricht bleibt im Verlauf, wie bei Kommentaren).
+    const chatMessages      = await client.query(`UPDATE chat_messages SET user_id = $2 WHERE user_id = $1`, [userId, placeholder]);
 
     await client.query('COMMIT');
 
@@ -96,6 +99,7 @@ export async function anonymizeUser(userId: string, placeholder: string = ANON_P
       session_members_deleted: sessionMembers.rowCount ?? 0,
       change_log:              changeLog.rowCount ?? 0,
       session_participants:    participants.rowCount ?? 0,
+      chat_messages:           chatMessages.rowCount ?? 0,
     };
     logger.info({ userId, result }, '[M21] DSGVO-Anonymisierung abgeschlossen');
     return result;
