@@ -8,8 +8,10 @@ import { checkSessionMembership, getSessionRole, SessionRole } from '../../middl
 import { setupReadonlyConnection } from './readonly';
 import { logger } from '../../config/logger';
 import * as Y from 'yjs';
-import { createVersion, pruneAutoVersions } from '../history/history.service';
+import { upsertAutoVersion } from '../history/history.service';
 import { onTextChange, onAwareness, resetSession, User } from '../collaboration/changeTracker';
+import { onModelChange, seedModel, resetModelSession, modelOf } from '../collaboration/modelTracker';
+import { elements as modelElements, edges as modelEdges } from '../collaboration/model.types';
 import { recordParticipants } from '../participants/participants.service';
 import { appendChangeLog } from '../changelog/changelog.service';
 import { notifyConflict } from '../notifications/notification.service';
@@ -159,6 +161,25 @@ setPersistence({
         logger.error({ err, sessionId }, '[Awareness] text-observe Fehler (ignoriert)');
       }
     });
+    // Schicht 2 fürs MODELL (M11): Erkennung über Snapshot-Diff des Plain-Modells
+    // (liefert how.before + edgeId verlässlich). Vollständig defensiv (stört Sync/Save nie).
+    const handleModel = (origin: unknown): void => {
+      try {
+        const ctx = { actorUserId: connUsers.get(origin) ?? null, isActive: (uid: string) => isUserActive(sessionId, uid) };
+        for (const ev of onModelChange(sessionId, ctx, modelOf(ydoc))) {
+          broadcastToSession(sessionId, ev);
+          void appendChangeLog(sessionId, ev);
+          if (ev.type === 'semantic_conflict') notifyConflictThrottled(sessionId, ev.payload.victim?.userId);
+        }
+      } catch (err) {
+        logger.error({ err, sessionId }, '[Awareness] model-observe Fehler (ignoriert)');
+      }
+    };
+    // Basis-Stand setzen, damit bereits geladene Knoten/Kanten nicht als „neu" gemeldet werden.
+    seedModel(sessionId, modelOf(ydoc));
+    modelElements(ydoc).observeDeep((_events, txn) => handleModel(txn.origin));
+    modelEdges(ydoc).observe((_event, txn) => handleModel(txn.origin));
+
     const awareness = (ydoc as unknown as { awareness?: { on?: (e: string, cb: () => void) => void; getStates?: () => Map<number, unknown> } }).awareness;
     if (awareness?.on && awareness.getStates) {
       awareness.on('update', () => {
@@ -201,15 +222,14 @@ setPersistence({
       logger.error({ err, sessionId }, '[M6] Speichern Fehler');
     }
 
-    // M7: Automatische Versionierung beim Disconnect des letzten Nutzers.
-    // 'system' als Autor, weil writeState server-seitig ausgelöst wird.
+    // M7: Geteilter Auto-Stand „letzter Session-Stand" beim Disconnect des letzten Nutzers.
+    // 'system' als Autor (server-seitig ausgelöst); genau EINER je Session (Upsert statt Anhäufen).
     try {
       const textContent = ydoc.getText('content').toString();
-      await createVersion(sessionId, textContent, 'system');
-      await pruneAutoVersions(sessionId);
-      logger.info({ sessionId }, '[M7] Historien-Eintrag erstellt + bereinigt');
+      await upsertAutoVersion(sessionId, 'system', textContent, 'session', modelOf(ydoc));
+      logger.info({ sessionId }, '[M7] Geteilter Auto-Stand aktualisiert');
     } catch (err) {
-      logger.error({ err, sessionId }, '[M7] Historien-Eintrag Fehler');
+      logger.error({ err, sessionId }, '[M7] Auto-Stand Fehler');
     }
   },
 });
@@ -342,6 +362,19 @@ export function setupWebSocketServer(server: Server): void {
     }
 
     ws.on('close', () => {
+      // Persönlicher Auto-Stand „mein letzter Stand": bei JEDEM Disconnect den aktuellen
+      // Dokumentstand für diesen Nutzer sichern (genau einer, Upsert). Schützt vor fremdem
+      // Überschreiben/Löschen, während man weg ist. Defensiv: stört den Disconnect nie.
+      try {
+        const liveDoc = yjsDocs.get(sessionId);
+        if (liveDoc) {
+          const content = liveDoc.getText('content').toString();
+          // Text UND Modell sichern (der Service überspringt, wenn beides leer ist).
+          void upsertAutoVersion(sessionId, userId, content, 'personal', modelOf(liveDoc))
+            .catch((err) => logger.error({ err, sessionId, userId }, '[History] persönlicher Auto-Stand Fehler'));
+        }
+      } catch { /* defensiv */ }
+
       // N3: Nutzer-Verbindungszähler dekrementieren
       const left = (userConnections.get(userId) ?? 1) - 1;
       if (left <= 0) userConnections.delete(userId);
@@ -362,7 +395,8 @@ export function setupWebSocketServer(server: Server): void {
           saveTimers.delete(sessionId);
         }
         sessionConnections.delete(sessionId);
-        resetSession(sessionId); // Schicht-2-Zustand der Session aufräumen
+        resetSession(sessionId);      // Schicht-2-Zustand (Text) aufräumen
+        resetModelSession(sessionId); // Schicht-2-Zustand (Modell) aufräumen
         // Pub/Sub-Kanal abbestellen
         subscriber.unsubscribe(`session:${sessionId}:events`)
           .catch((err) => logger.error({ err, sessionId }, '[Pub/Sub] Unsubscribe Fehler'));

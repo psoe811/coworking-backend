@@ -16,7 +16,7 @@ import { redis } from '../config/redis';
 import { db } from '../config/db';
 import { setPersistence } from 'y-websocket/bin/utils';
 import * as Y from 'yjs';
-import { createVersion } from '../services/history/history.service';
+import { upsertAutoVersion } from '../services/history/history.service';
 
 const SESSION_A = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const SESSION_B = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -51,8 +51,7 @@ jest.mock('y-websocket/bin/utils', () => ({
 }));
 
 jest.mock('../services/history/history.service', () => ({
-  createVersion: jest.fn().mockResolvedValue(undefined),
-  pruneAutoVersions: jest.fn().mockResolvedValue(undefined),
+  upsertAutoVersion: jest.fn().mockResolvedValue(undefined),
 }));
 
 // bindState/writeState werden beim Laden des Controllers registriert (Modul-Ebene).
@@ -271,13 +270,14 @@ describe('N4 — WebSocket Controller', () => {
         );
       });
 
-      it('erstellt einen Versionseintrag beim Disconnect', async () => {
+      it('aktualisiert den geteilten Auto-Stand beim Disconnect', async () => {
         (db.query as jest.Mock).mockResolvedValue({ rows: [] });
 
         const ydoc = new Y.Doc();
+        ydoc.getText('content').insert(0, 'SELECT 1');
         await writeStateHandler(SESSION_P, ydoc);
 
-        expect(createVersion).toHaveBeenCalledWith(SESSION_P, expect.any(String), 'system');
+        expect(upsertAutoVersion).toHaveBeenCalledWith(SESSION_P, 'system', expect.any(String), 'session', expect.anything());
       });
     });
   });

@@ -4,6 +4,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import * as Y from 'yjs';
 import { db } from '../../config/db';
 import { requireSessionMember } from '../../middleware/authorization';
+import { toPlainModel } from '../collaboration/model.types';
 
 export const exportRoutes = Router();
 
@@ -13,6 +14,14 @@ function snapshotToText(snapshot: Buffer | null | undefined): string {
   const ydoc = new Y.Doc();
   Y.applyUpdate(ydoc, new Uint8Array(snapshot));
   return ydoc.getText('content').toString();
+}
+
+// Derselbe Whole-Doc-Snapshot enthält auch das strukturierte Modell (M11) → mit-dekodieren.
+function snapshotToModel(snapshot: Buffer | null | undefined): { nodes: unknown[]; edges: unknown[] } {
+  if (!snapshot) return { nodes: [], edges: [] };
+  const ydoc = new Y.Doc();
+  Y.applyUpdate(ydoc, new Uint8Array(snapshot));
+  return toPlainModel(ydoc);
 }
 
 function renderMarkdown(
@@ -58,12 +67,14 @@ exportRoutes.get('/sessions/:id/export', requireSessionMember, async (req: Reque
         [id],
       ),
       db.query(
-        'SELECT id, version_number, author_id, created_at FROM history WHERE session_id = $1 ORDER BY version_number ASC',
+        'SELECT id, version_number, author_id, name, scope, kind, created_at FROM history WHERE session_id = $1 ORDER BY version_number ASC',
         [id],
       ),
     ]);
 
-    const text = snapshotToText(doc.rows[0]?.content_snapshot ?? null);
+    const snapshot = doc.rows[0]?.content_snapshot ?? null;
+    const text = snapshotToText(snapshot);
+    const model = snapshotToModel(snapshot); // M11: Knoten/Kanten aus demselben Snapshot
 
     if (req.query.format === 'md') {
       res.set('Content-Type', 'text/markdown; charset=utf-8');
@@ -75,6 +86,7 @@ exportRoutes.get('/sessions/:id/export', requireSessionMember, async (req: Reque
       session: session.rows[0],
       document: {
         text,
+        model, // { nodes, edges } — leer bei reinen Text-Sessions
         version: doc.rows[0]?.version ?? 0,
         updated_at: doc.rows[0]?.updated_at ?? null,
       },
@@ -96,7 +108,7 @@ exportRoutes.get('/sessions/:id/export', requireSessionMember, async (req: Reque
 exportRoutes.get('/me/export', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const userId = req.user!.id;
-    const [sessions, comments, reviews, notifications, views, chat, tasks] = await Promise.all([
+    const [sessions, comments, reviews, notifications, views, chat, tasks, savedStates] = await Promise.all([
       db.query('SELECT id, name, created_at FROM sessions WHERE created_by = $1 ORDER BY created_at ASC', [userId]),
       db.query('SELECT id, session_id, content, created_at FROM comments WHERE author_id = $1 ORDER BY created_at ASC', [userId]),
       db.query(
@@ -110,6 +122,11 @@ exportRoutes.get('/me/export', async (req: Request, res: Response, next: NextFun
         'SELECT id, session_id, title, status, created_at FROM session_tasks WHERE created_by = $1 OR assignee_user_id = $1 ORDER BY created_at ASC',
         [userId],
       ),
+      // Eigene gespeicherte Stände (persönlicher Eimer + selbst angelegte geteilte Stände).
+      db.query(
+        'SELECT id, session_id, version_number, name, scope, kind, created_at FROM history WHERE author_id = $1 ORDER BY created_at ASC',
+        [userId],
+      ),
     ]);
 
     res.json({
@@ -121,6 +138,7 @@ exportRoutes.get('/me/export', async (req: Request, res: Response, next: NextFun
       session_views: views.rows,
       chat_messages: chat.rows,
       tasks: tasks.rows,
+      saved_states: savedStates.rows,
       exported_at: new Date().toISOString(),
     });
   } catch (err) {

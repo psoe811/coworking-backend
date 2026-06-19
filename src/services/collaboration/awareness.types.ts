@@ -2,19 +2,37 @@
 // Diese Typen sind die gemeinsame Schnittstelle zwischen Backend-Erkennung und Frontend (Schicht 3).
 // Konzept: documents/Change-und-Conflict-Awareness_Konzept.md
 
+// Art der Änderung — Text (insert/delete/format) ODER Modell (Knoten/Kanten/Feld, M11).
+export type ChangeWhat =
+  | 'insert' | 'delete' | 'format'                 // Text  (Y.Text)
+  | 'node.added' | 'node.moved' | 'node.deleted'   // Modell-Knoten (Y.Map 'elements')
+  | 'edge.created' | 'edge.deleted'                 // Modell-Kanten (Y.Array 'edges')
+  | 'field.changed';                               // Feld innerhalb eines Knotens
+
+// where — Adressierung der betroffenen Stelle. Bei Text: index/length. Bei Modell: target='model'
+// + elementId/edgeId/field. index/length sind dann nicht gesetzt (das FE verzweigt nach `target`).
+export interface ChangeWhere {
+  target?: 'text' | 'model';
+  index?: number;
+  length?: number;
+  elementId?: string;
+  edgeId?: string;
+  field?: string;
+}
+
 // ── Die 6 Fragen der Change Awareness (Tam & Greenberg 2006) ──────────────────
 export interface ChangeRecord {
   sessionId: string;
   /** who — wer die Änderung ausgelöst hat */
   who: { userId: string; name?: string };
-  /** what — Art der Änderung */
-  what: 'insert' | 'delete' | 'format';
-  /** where — Bereich im Dokument (Y.Text-Index + Länge) */
-  where: { index: number; length: number };
+  /** what — Art der Änderung (Text oder Modell) */
+  what: ChangeWhat;
+  /** where — Text-Koordinate (index/length) oder Modell-Referenz (target='model' + IDs) */
+  where: ChangeWhere;
   /** when — ISO-Zeitstempel */
   when: string;
-  /** how — Diff von → nach (optional; bei delete = entfernter Text) */
-  how?: { before?: string; after?: string };
+  /** how — Diff von → nach (optional; bei delete = entfernter Text bzw. gelöschte Knotendaten) */
+  how?: { before?: unknown; after?: unknown };
   /** why — verknüpfte Begründung; NUR menschlich (Kommentar/Review), sonst undefined */
   why?: { kind: 'comment' | 'review'; refId: string };
 }

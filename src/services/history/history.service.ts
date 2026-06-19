@@ -1,5 +1,12 @@
 import { db } from '../../config/db';
 
+export type HistoryScope = 'session' | 'personal';
+export type HistoryKind = 'manual' | 'auto';
+
+// Eimer-Limits (nur MANUELLE Stände zählen; Auto-Slots sind ausgenommen).
+export const SESSION_MANUAL_LIMIT = 10;  // geteilter Verlauf
+export const PERSONAL_MANUAL_LIMIT = 5;  // persönlicher Verlauf je Nutzer (+ 1 Auto-Slot = 6 gesamt)
+
 // REST-Antwortform: snake_case (einheitlich mit comments/reviews/sessions/participants).
 type Version = {
     id: string;
@@ -7,8 +14,14 @@ type Version = {
     version_number: number;
     content: string;
     author_id: string;
+    name: string | null;
+    scope: HistoryScope;
+    kind: HistoryKind;
+    model_json: unknown | null;   // {nodes, edges} (M11) oder null = reine Textversion
     created_at: Date;
 };
+
+const VERSION_COLS = 'id, session_id, version_number, content, author_id, name, scope, kind, model_json, created_at';
 
 function rowToVersion(row: Record<string, unknown>): Version {
     return {
@@ -17,14 +30,35 @@ function rowToVersion(row: Record<string, unknown>): Version {
         version_number: Number(row.version_number),
         content:        String(row.content),
         author_id:      String(row.author_id),
+        name:           row.name != null ? String(row.name) : null,
+        scope:          (row.scope as HistoryScope) ?? 'session',
+        kind:           (row.kind as HistoryKind) ?? 'manual',
+        model_json:     row.model_json ?? null,
         created_at:     row.created_at as Date,
     };
+}
+
+export interface PlainModelJson { nodes?: unknown[]; edges?: unknown[] }
+
+interface CreateOpts {
+    name?: string | null;
+    scope?: HistoryScope;
+    kind?: HistoryKind;
+    modelJson?: PlainModelJson | null;
+}
+
+// Modell-JSON für die DB: nur speichern, wenn es überhaupt Inhalt hat (sonst NULL = Textversion).
+function modelParam(modelJson?: PlainModelJson | null): string | null {
+    if (!modelJson) return null;
+    if ((modelJson.nodes?.length ?? 0) === 0 && (modelJson.edges?.length ?? 0) === 0) return null;
+    return JSON.stringify(modelJson);
 }
 
 export async function createVersion(
     sessionId: string,
     content: string,
-    authorId: string
+    authorId: string,
+    opts: CreateOpts = {}
 ): Promise<Version> {
     // Leere Versionen bringen keinen Mehrwert und verschmutzen die History.
     // trim(): Versionen die nur Whitespace enthalten gelten ebenfalls als leer.
@@ -41,15 +75,14 @@ export async function createVersion(
         await client.query('SELECT pg_advisory_xact_lock(hashtext($1)::bigint)', [sessionId]);
 
         const result = await client.query(
-            `INSERT INTO history (session_id, version_number, content, author_id)
+            `INSERT INTO history (session_id, version_number, content, author_id, name, scope, kind, model_json)
              VALUES (
                  $1,
                  (SELECT COALESCE(MAX(version_number), 0) + 1 FROM history WHERE session_id = $1),
-                 $2,
-                 $3
+                 $2, $3, $4, $5, $6, $7::jsonb
              )
-             RETURNING id, session_id, version_number, content, author_id, created_at`,
-            [sessionId, content, authorId]
+             RETURNING ${VERSION_COLS}`,
+            [sessionId, content, authorId, opts.name ?? null, opts.scope ?? 'session', opts.kind ?? 'manual', modelParam(opts.modelJson)]
         );
 
         await client.query('COMMIT');
@@ -68,7 +101,7 @@ export async function getHistory(
     offset = 0
 ): Promise<Version[]> {
     const result = await db.query(
-        `SELECT id, session_id, version_number, content, author_id, created_at
+        `SELECT ${VERSION_COLS}
          FROM history
          WHERE session_id = $1
          ORDER BY version_number ASC
@@ -78,12 +111,41 @@ export async function getHistory(
     return result.rows.map(rowToVersion);
 }
 
+// Liste eines Eimers; bei 'personal' auf den eigenen Autor gefiltert.
+export async function listByScope(
+    sessionId: string,
+    scope: HistoryScope,
+    authorId?: string
+): Promise<Version[]> {
+    const params: unknown[] = [sessionId, scope];
+    let where = 'session_id = $1 AND scope = $2';
+    if (authorId) { params.push(authorId); where += ` AND author_id = $${params.length}`; }
+    const result = await db.query(
+        `SELECT ${VERSION_COLS} FROM history WHERE ${where} ORDER BY created_at DESC`,
+        params
+    );
+    return result.rows.map(rowToVersion);
+}
+
+// Zählt die MANUELLEN Stände eines Eimers (für die „Speicher voll"-Prüfung). Auto-Slots zählen nicht.
+export async function countManual(
+    sessionId: string,
+    scope: HistoryScope,
+    authorId?: string
+): Promise<number> {
+    const params: unknown[] = [sessionId, scope];
+    let where = "session_id = $1 AND scope = $2 AND kind = 'manual'";
+    if (authorId) { params.push(authorId); where += ` AND author_id = $${params.length}`; }
+    const { rows } = await db.query(`SELECT count(*) FROM history WHERE ${where}`, params);
+    return Number(rows[0].count);
+}
+
 export async function getVersion(
     sessionId: string,
     versionNumber: number
 ): Promise<Version | undefined> {
     const result = await db.query(
-        `SELECT id, session_id, version_number, content, author_id, created_at
+        `SELECT ${VERSION_COLS}
          FROM history
          WHERE session_id = $1 AND version_number = $2`,
         [sessionId, versionNumber]
@@ -92,33 +154,62 @@ export async function getVersion(
     return rowToVersion(result.rows[0]);
 }
 
-const MAX_AUTO_VERSIONS = 50;
+// Einen Stand über seine UUID laden (für gezieltes Löschen/Umbenennen).
+export async function getVersionById(id: string): Promise<Version | undefined> {
+    const result = await db.query(`SELECT ${VERSION_COLS} FROM history WHERE id = $1`, [id]);
+    return result.rows[0] ? rowToVersion(result.rows[0]) : undefined;
+}
 
-// Löscht die ältesten automatischen Versionen (author_id = 'system') wenn das Limit überschritten wird.
-// Manuell gespeicherte Versionen (echte User-IDs) bleiben immer erhalten.
-export async function pruneAutoVersions(sessionId: string): Promise<void> {
-    // PERF: Erst zählen — wenn ≤ MAX_AUTO_VERSIONS existieren, ist nichts zu tun.
-    // Spart den teureren DELETE bei regulären Sessions die noch unter dem Limit sind.
-    const countResult = await db.query(
-        `SELECT count(*) FROM history WHERE session_id = $1 AND author_id = 'system'`,
-        [sessionId]
-    );
-    if (Number(countResult.rows[0].count) <= MAX_AUTO_VERSIONS) return;
+export async function deleteVersionById(id: string): Promise<boolean> {
+    const { rowCount } = await db.query('DELETE FROM history WHERE id = $1', [id]);
+    return (rowCount ?? 0) > 0;
+}
 
-    // CTE statt NOT IN Subquery: bessere Index-Nutzung bei vielen Einträgen
-    await db.query(
-        `WITH keep AS (
-             SELECT id FROM history
-             WHERE session_id = $1 AND author_id = 'system'
-             ORDER BY version_number DESC
-             LIMIT $2
-         )
-         DELETE FROM history
-         WHERE session_id = $1
-           AND author_id = 'system'
-           AND id NOT IN (SELECT id FROM keep)`,
-        [sessionId, MAX_AUTO_VERSIONS]
+export async function renameVersion(id: string, name: string): Promise<Version | undefined> {
+    const { rows } = await db.query(
+        `UPDATE history SET name = $2 WHERE id = $1 RETURNING ${VERSION_COLS}`,
+        [id, name]
     );
+    return rows[0] ? rowToVersion(rows[0]) : undefined;
+}
+
+// Auto-Stand „letzter Stand" upserten: genau EINER je (session, scope, author).
+// Ersetzt den vorherigen Auto-Stand statt anzuhäufen. Leere Inhalte werden übersprungen.
+export async function upsertAutoVersion(
+    sessionId: string,
+    authorId: string,
+    content: string,
+    scope: HistoryScope,
+    modelJson?: PlainModelJson | null,
+    name?: string | null
+): Promise<void> {
+    const model = modelParam(modelJson);
+    // Nichts zu sichern, wenn weder Text noch Modell Inhalt haben.
+    if (content.trim().length === 0 && model === null) return;
+    const client = await db.connect();
+    try {
+        await client.query('BEGIN');
+        await client.query('SELECT pg_advisory_xact_lock(hashtext($1)::bigint)', [sessionId]);
+        await client.query(
+            `DELETE FROM history WHERE session_id = $1 AND scope = $2 AND kind = 'auto' AND author_id = $3`,
+            [sessionId, scope, authorId]
+        );
+        await client.query(
+            `INSERT INTO history (session_id, version_number, content, author_id, name, scope, kind, model_json)
+             VALUES (
+                 $1,
+                 (SELECT COALESCE(MAX(version_number), 0) + 1 FROM history WHERE session_id = $1),
+                 $2, $3, $4, $5, 'auto', $6::jsonb
+             )`,
+            [sessionId, content, authorId, name ?? null, scope, model]
+        );
+        await client.query('COMMIT');
+    } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+    } finally {
+        client.release();
+    }
 }
 
 // LCS-basierter Diff (Longest Common Subsequence) — wie git diff.

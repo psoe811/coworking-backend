@@ -1,28 +1,49 @@
 import { Router, Request, Response, NextFunction } from 'express';
-import { createVersion, getDiff, getHistory, getVersion } from './history.service';
-import { requireSessionMember, requireModelEditor } from '../../middleware/authorization';
+import {
+    createVersion, getDiff, getHistory, getVersion,
+    listByScope, countManual, getVersionById, deleteVersionById, renameVersion,
+    upsertAutoVersion,
+    SESSION_MANUAL_LIMIT, PERSONAL_MANUAL_LIMIT, HistoryScope,
+} from './history.service';
+import { requireSessionMember, ensureModelEditor, checkSessionOwner, requireRole } from '../../middleware/authorization';
+import { UUID_REGEX } from '../../utils/validation';
+import { docs as yjsDocs } from 'y-websocket/bin/utils';
+import { modelOf } from '../collaboration/modelTracker';
+import { broadcastToSession } from '../websocket/controller';
 
 export const historyRoutes = Router();
 
-// GET  /sessions/:id/history              – alle gespeicherten Versionen einer Session auflisten
-// GET  /sessions/:id/history/diff         – Diff zwischen zwei Versionen berechnen
-// GET  /sessions/:id/history/:version     – einen bestimmten alten Stand laden
-// POST /sessions/:id/history              – neue Version manuell anlegen
+// GET    /sessions/:id/history[?scope=session|personal] – Stände auflisten (Eimer-gefiltert)
+// GET    /sessions/:id/history/diff                     – Diff zwischen zwei Versionen
+// GET    /sessions/:id/history/:version                 – einen Stand laden/inspizieren
+// POST   /sessions/:id/history { content, name?, scope? } – Stand bewusst speichern (409 wenn Eimer voll)
+// DELETE /history/:versionId                            – Stand gezielt löschen
+// PATCH  /history/:versionId { name }                   – Stand umbenennen
 
 historyRoutes.get('/sessions/:id/history', requireSessionMember, async (req: Request, res: Response, next: NextFunction) => {
     const sessionId = req.params.id;
-    const MAX_LIMIT = 200;
-    const limit  = req.query.limit  !== undefined ? Number(req.query.limit)  : 50;
-    const offset = req.query.offset !== undefined ? Number(req.query.offset) : 0;
-
-    if (Number.isNaN(limit) || Number.isNaN(offset) || limit < 1 || offset < 0 || limit > MAX_LIMIT) {
-        res.status(400).json({ error: { message: `limit muss zwischen 1 und ${MAX_LIMIT} liegen, offset muss ≥ 0 sein`, status: 400 } });
-        return;
-    }
+    const scope = req.query.scope;
 
     try {
-        const history = await getHistory(sessionId, limit, offset);
-        res.json(history);
+        // Eimer-gefilterte Liste: 'personal' nur die eigenen, 'session' die geteilten.
+        if (scope === 'personal') {
+            res.json(await listByScope(sessionId, 'personal', req.user!.id));
+            return;
+        }
+        if (scope === 'session') {
+            res.json(await listByScope(sessionId, 'session'));
+            return;
+        }
+
+        // Ohne scope: kompletter Verlauf (abwärtskompatibel, paginiert).
+        const MAX_LIMIT = 200;
+        const limit  = req.query.limit  !== undefined ? Number(req.query.limit)  : 50;
+        const offset = req.query.offset !== undefined ? Number(req.query.offset) : 0;
+        if (Number.isNaN(limit) || Number.isNaN(offset) || limit < 1 || offset < 0 || limit > MAX_LIMIT) {
+            res.status(400).json({ error: { message: `limit muss zwischen 1 und ${MAX_LIMIT} liegen, offset muss ≥ 0 sein`, status: 400 } });
+            return;
+        }
+        res.json(await getHistory(sessionId, limit, offset));
     } catch (err) {
         next(err);
     }
@@ -75,18 +96,149 @@ historyRoutes.get('/sessions/:id/history/:version', requireSessionMember, async 
     }
 });
 
-historyRoutes.post('/sessions/:id/history', requireModelEditor, async (req: Request, res: Response, next: NextFunction) => {
+// Stand wiederherstellen — NUR owner (das geteilte Live-Doc betrifft alle).
+// Sichert vorher automatisch den aktuellen Stand (uncounted Auto-Slot „Stand vor Wiederherstellung"),
+// broadcastet das Ereignis und liefert den Ziel-Stand zurück; das FE spielt content + model_json ein.
+historyRoutes.post('/sessions/:id/history/:version/restore', requireRole('owner'), async (req: Request, res: Response, next: NextFunction) => {
+    const sessionId     = req.params.id;
+    const versionNumber = Number(req.params.version);
+
+    if (Number.isNaN(versionNumber)) {
+        res.status(400).json({ error: { message: 'Version muss eine gültige Zahl sein', status: 400 } });
+        return;
+    }
+
+    try {
+        const target = await getVersion(sessionId, versionNumber);
+        if (!target) {
+            res.status(404).json({ error: { message: 'Version nicht gefunden', status: 404 } });
+            return;
+        }
+
+        // Auto-Sicherung des aktuellen Live-Stands (falls jemand verbunden ist) → Restore ist
+        // immer rückholbar. Eigener Auto-Slot (author 'system:pre-restore'), zählt nicht zum Limit.
+        const liveDoc = yjsDocs?.get?.(sessionId);
+        if (liveDoc) {
+            const content = liveDoc.getText('content').toString();
+            await upsertAutoVersion(sessionId, 'system:pre-restore', content, 'session', modelOf(liveDoc), 'Stand vor Wiederherstellung');
+        }
+
+        // Allen mitteilen, dass zurückgesetzt wird (Transparenz: wer, auf welchen Stand).
+        broadcastToSession(sessionId, { type: 'history.restored', payload: { version: versionNumber, by: req.user!.id } });
+
+        // Das FE (owner-Client) spielt content + model_json in das geteilte Doc ein.
+        res.json(target);
+    } catch (err) {
+        next(err);
+    }
+});
+
+// Bewusst einen Stand speichern. scope='session' (geteilt, Editor-Recht) oder 'personal' (eigener, jedes Mitglied).
+// Bei vollem Eimer → 409 (kein stilles Prune): erst löschen, dann speichern.
+historyRoutes.post('/sessions/:id/history', requireSessionMember, async (req: Request, res: Response, next: NextFunction) => {
     const sessionId = req.params.id;
     const content: string = typeof req.body.content === 'string' ? req.body.content : '';
+    const name: string = typeof req.body.name === 'string' ? req.body.name.trim() : '';
+    const scope: HistoryScope = req.body.scope === 'personal' ? 'personal' : 'session';
 
     if (content.trim().length === 0) {
         res.status(400).json({ error: { message: 'content darf nicht leer sein', status: 400 } });
         return;
     }
+    if (name.length === 0) {
+        res.status(400).json({ error: { message: 'name ist ein Pflichtfeld (benannter Stand)', status: 400 } });
+        return;
+    }
 
     try {
-        const version = await createVersion(sessionId, content, req.user!.id);
+        // Geteilte Stände setzen Editier-Recht voraus; persönliche genügt Mitgliedschaft (oben geprüft).
+        if (scope === 'session' && !(await ensureModelEditor(req.user!.id, sessionId, res))) return;
+
+        const limit = scope === 'session' ? SESSION_MANUAL_LIMIT : PERSONAL_MANUAL_LIMIT;
+        const used  = await countManual(sessionId, scope, scope === 'personal' ? req.user!.id : undefined);
+        if (used >= limit) {
+            res.status(409).json({
+                error: { message: 'Speicher voll — bitte zuerst einen Stand löschen', status: 409 },
+                bucket: scope, limit, used,
+            });
+            return;
+        }
+
+        // Modell (M11) aus dem live geladenen Doc mitsichern → ein Stand = Text + Diagramm.
+        // Das FE schickt weiterhin nur `content`; das Modell holt der Server selbst.
+        const liveDoc = yjsDocs?.get?.(sessionId);
+        const opts: Parameters<typeof createVersion>[3] = { name, scope, kind: 'manual' };
+        if (liveDoc) opts.modelJson = modelOf(liveDoc);
+
+        const version = await createVersion(sessionId, content, req.user!.id, opts);
         res.status(201).json(version);
+    } catch (err) {
+        next(err);
+    }
+});
+
+// Berechtigung zum Löschen/Umbenennen eines Stands: personal → nur Autor; session → Autor oder owner.
+// Auto-Slots sind nicht manuell verwaltbar (403).
+async function ensureCanManageVersion(
+    req: Request, res: Response, v: { author_id: string; scope: HistoryScope; kind: string; session_id: string },
+): Promise<boolean> {
+    if (v.kind === 'auto') {
+        res.status(403).json({ error: { message: 'Automatische Stände können nicht manuell verändert werden', status: 403 } });
+        return false;
+    }
+    const isAuthor = v.author_id === req.user!.id;
+    if (v.scope === 'personal') {
+        if (!isAuthor) {
+            res.status(403).json({ error: { message: 'Nur der Eigentümer darf seinen persönlichen Stand verwalten', status: 403 } });
+            return false;
+        }
+        return true;
+    }
+    // session: Autor oder owner
+    if (isAuthor || (await checkSessionOwner(req.user!.id, v.session_id))) return true;
+    res.status(403).json({ error: { message: 'Nur der Ersteller oder ein Owner darf diesen Stand verwalten', status: 403 } });
+    return false;
+}
+
+historyRoutes.delete('/history/:versionId', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+        const { versionId } = req.params;
+        if (!UUID_REGEX.test(versionId)) {
+            res.status(400).json({ error: { message: 'versionId muss eine gültige UUID sein', status: 400 } });
+            return;
+        }
+        const v = await getVersionById(versionId);
+        if (!v) {
+            res.status(404).json({ error: { message: 'Stand nicht gefunden', status: 404 } });
+            return;
+        }
+        if (!(await ensureCanManageVersion(req, res, v))) return;
+        await deleteVersionById(versionId);
+        res.status(204).send();
+    } catch (err) {
+        next(err);
+    }
+});
+
+historyRoutes.patch('/history/:versionId', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+        const { versionId } = req.params;
+        if (!UUID_REGEX.test(versionId)) {
+            res.status(400).json({ error: { message: 'versionId muss eine gültige UUID sein', status: 400 } });
+            return;
+        }
+        const name: string = typeof req.body.name === 'string' ? req.body.name.trim() : '';
+        if (name.length === 0) {
+            res.status(400).json({ error: { message: 'name darf nicht leer sein', status: 400 } });
+            return;
+        }
+        const v = await getVersionById(versionId);
+        if (!v) {
+            res.status(404).json({ error: { message: 'Stand nicht gefunden', status: 404 } });
+            return;
+        }
+        if (!(await ensureCanManageVersion(req, res, v))) return;
+        res.json(await renameVersion(versionId, name));
     } catch (err) {
         next(err);
     }

@@ -15,10 +15,20 @@ export async function appendChangeLog(sessionId: string, event: AwarenessEvent):
   try {
     const p = event.payload;
     const severity = event.type === 'semantic_conflict' ? event.payload.severity : null;
+    const w = p.where;
+    const isModel = w.target === 'model';
     await db.query(
-      `INSERT INTO change_log (session_id, who_user_id, who_name, what, where_index, where_length, severity, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8::timestamptz, NOW()))`,
-      [sessionId, p.who.userId, p.who.name ?? null, p.what, p.where.index, p.where.length, severity, p.when ?? null],
+      `INSERT INTO change_log
+         (session_id, who_user_id, who_name, what, target, where_index, where_length, where_element, where_edge, where_field, severity, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12::timestamptz, NOW()))`,
+      [
+        sessionId, p.who.userId, p.who.name ?? null, p.what,
+        isModel ? 'model' : 'text',
+        isModel ? null : (w.index ?? 0),
+        isModel ? null : (w.length ?? 0),
+        w.elementId ?? null, w.edgeId ?? null, w.field ?? null,
+        severity, p.when ?? null,
+      ],
     );
   } catch (err) {
     logger.error({ err, sessionId }, '[ChangeLog] appendChangeLog Fehler (ignoriert)');
@@ -30,15 +40,19 @@ interface ChangeRow {
   who_user_id: string;
   who_name: string | null;
   what: ChangeRecord['what'];
-  where_index: number;
-  where_length: number;
+  target: 'text' | 'model' | null;
+  where_index: number | null;
+  where_length: number | null;
+  where_element: string | null;
+  where_edge: string | null;
+  where_field: string | null;
   severity: 'info' | 'warning' | null;
   why_kind: 'comment' | 'review' | null;
   why_ref: string | null;
   created_at: Date | string;
 }
 
-const CHANGE_COLS = 'id, who_user_id, who_name, what, where_index, where_length, severity, why_kind, why_ref, created_at';
+const CHANGE_COLS = 'id, who_user_id, who_name, what, target, where_index, where_length, where_element, where_edge, where_field, severity, why_kind, why_ref, created_at';
 
 function toEntry(sessionId: string, r: ChangeRow): ChangeEntry {
   const entry: ChangeEntry = {
@@ -46,7 +60,10 @@ function toEntry(sessionId: string, r: ChangeRow): ChangeEntry {
     sessionId,
     who: { userId: r.who_user_id, name: r.who_name ?? undefined },
     what: r.what,
-    where: { index: r.where_index, length: r.where_length },
+    // Modell-Eintrag → IDs; sonst Text-Koordinate (abwärtskompatibel).
+    where: r.target === 'model'
+      ? { target: 'model', elementId: r.where_element ?? undefined, edgeId: r.where_edge ?? undefined, field: r.where_field ?? undefined }
+      : { index: r.where_index ?? 0, length: r.where_length ?? 0 },
     when: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
   };
   if (r.severity) entry.severity = r.severity;

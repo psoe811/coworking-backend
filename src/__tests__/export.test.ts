@@ -1,6 +1,8 @@
 // WP2 — Datenexport-Tests. DB und Redis gemockt.
 import request from 'supertest';
+import * as Y from 'yjs';
 import { db } from '../config/db';
+import { upsertNode } from '../services/collaboration/model.types';
 
 jest.mock('../config/db', () => {
   const mockQuery = jest.fn();
@@ -41,7 +43,27 @@ describe('WP2 — Session-Export', () => {
     expect(res.body.comments).toHaveLength(1);
     expect(res.body.reviews).toHaveLength(1);
     expect(res.body.history).toHaveLength(1);
+    expect(res.body.document.model).toEqual({ nodes: [], edges: [] }); // M11: leer bei null-Snapshot
     expect(res.body).toHaveProperty('exported_at');
+  });
+
+  it('GET /api/sessions/:id/export → enthält das Modell (M11) aus dem Snapshot', async () => {
+    // Echten Whole-Doc-Snapshot mit einem Knoten bauen.
+    const doc = new Y.Doc();
+    upsertNode(doc, { id: 't1', type: 'table', label: 'Kunde', x: 0, y: 0 });
+    const snapshot = Buffer.from(Y.encodeStateAsUpdate(doc));
+
+    (db.query as jest.Mock)
+      .mockResolvedValueOnce({ rows: [{ id: 's1', name: 'Test', created_by: 'dev-user', created_at: 't' }] }) // session
+      .mockResolvedValueOnce({ rows: [{ content_snapshot: snapshot, version: 2, updated_at: 't' }] })         // document
+      .mockResolvedValueOnce({ rows: [] })                                                                    // comments
+      .mockResolvedValueOnce({ rows: [] })                                                                    // reviews
+      .mockResolvedValueOnce({ rows: [] });                                                                   // history
+
+    const res = await request(app).get('/api/sessions/s1/export');
+    expect(res.status).toBe(200);
+    expect(res.body.document.model.nodes).toHaveLength(1);
+    expect(res.body.document.model.nodes[0]).toMatchObject({ id: 't1', label: 'Kunde' });
   });
 
   it('GET /api/sessions/:id/export?format=md → Markdown mit Kommentaren', async () => {
@@ -75,7 +97,8 @@ describe('WP2 — Nutzer-Export (DSGVO Art. 15)', () => {
       .mockResolvedValueOnce({ rows: [{ id: 'n1', type: 'mention' }] })            // notifications
       .mockResolvedValueOnce({ rows: [{ session_id: 's1', last_seen_at: 't' }] })  // session_views
       .mockResolvedValueOnce({ rows: [{ id: 'm1', session_id: 's1', content: 'hi' }] }) // chat_messages
-      .mockResolvedValueOnce({ rows: [{ id: 't1', session_id: 's1', title: 'Aufgabe', status: 'open' }] }); // tasks
+      .mockResolvedValueOnce({ rows: [{ id: 't1', session_id: 's1', title: 'Aufgabe', status: 'open' }] }) // tasks
+      .mockResolvedValueOnce({ rows: [{ id: 'h1', session_id: 's1', version_number: 1, name: 'mein Stand', scope: 'personal', kind: 'manual' }] }); // saved_states
 
     const res = await request(app).get('/api/me/export');
     expect(res.status).toBe(200);
@@ -87,6 +110,7 @@ describe('WP2 — Nutzer-Export (DSGVO Art. 15)', () => {
     expect(res.body.session_views).toHaveLength(1);
     expect(res.body.chat_messages).toHaveLength(1);
     expect(res.body.tasks).toHaveLength(1);
+    expect(res.body.saved_states).toHaveLength(1);
     expect(res.body).toHaveProperty('exported_at');
   });
 });

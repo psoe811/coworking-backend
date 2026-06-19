@@ -28,7 +28,8 @@ describe('Punkt 3 — appendChangeLog', () => {
     });
     const [sql, params] = mockQuery.mock.calls[0];
     expect(sql).toContain('INSERT INTO change_log');
-    expect(params).toEqual(['s1', 'bob', 'Bob', 'delete', 5, 8, 'warning', '2026-06-17T10:00:00.000Z']);
+    // Reihenfolge: session, who, name, what, target, index, length, element, edge, field, severity, when
+    expect(params).toEqual(['s1', 'bob', 'Bob', 'delete', 'text', 5, 8, null, null, null, 'warning', '2026-06-17T10:00:00.000Z']);
   });
 
   it('schreibt einen change_awareness-Feed mit severity null', async () => {
@@ -37,7 +38,20 @@ describe('Punkt 3 — appendChangeLog', () => {
       type: 'change_awareness',
       payload: { sessionId: 's1', who: { userId: 'alice' }, what: 'insert', where: { index: 0, length: 3 }, when: '2026-06-17T10:01:00.000Z' },
     });
-    expect(mockQuery.mock.calls[0][1]).toEqual(['s1', 'alice', null, 'insert', 0, 3, null, '2026-06-17T10:01:00.000Z']);
+    expect(mockQuery.mock.calls[0][1]).toEqual(['s1', 'alice', null, 'insert', 'text', 0, 3, null, null, null, null, '2026-06-17T10:01:00.000Z']);
+  });
+
+  it('schreibt ein MODELL-Event mit target=model + elementId (index/length null)', async () => {
+    mockQuery.mockResolvedValueOnce({ rows: [] });
+    await appendChangeLog('s1', {
+      type: 'semantic_conflict',
+      payload: {
+        sessionId: 's1', who: { userId: 'bob' }, what: 'node.deleted',
+        where: { target: 'model', elementId: 't1' }, when: '2026-06-17T10:02:00.000Z',
+        severity: 'warning', victim: { userId: 'alice' },
+      },
+    });
+    expect(mockQuery.mock.calls[0][1]).toEqual(['s1', 'bob', null, 'node.deleted', 'model', null, null, 't1', null, null, 'warning', '2026-06-17T10:02:00.000Z']);
   });
 
   it('wirft nie (defensiv) bei DB-Fehler', async () => {

@@ -5,10 +5,17 @@ import { app } from '../app';
 
 // History-Service mocken damit Route-Tests unabhängig von der Service-Implementierung sind.
 jest.mock('../services/history/history.service', () => ({
-  createVersion: jest.fn(),
-  getHistory:    jest.fn(),
-  getVersion:    jest.fn(),
-  getDiff:       jest.fn(),
+  createVersion:     jest.fn(),
+  getHistory:        jest.fn(),
+  getVersion:        jest.fn(),
+  getDiff:           jest.fn(),
+  listByScope:       jest.fn().mockResolvedValue([]),
+  countManual:       jest.fn().mockResolvedValue(0),
+  getVersionById:    jest.fn(),
+  deleteVersionById: jest.fn().mockResolvedValue(true),
+  renameVersion:     jest.fn(),
+  SESSION_MANUAL_LIMIT: 10,
+  PERSONAL_MANUAL_LIMIT: 5,
 }));
 
 jest.mock('../config/db', () => {
@@ -34,7 +41,7 @@ jest.mock('y-websocket/bin/utils', () => ({
   setPersistence:    jest.fn(),
 }));
 
-import { createVersion, getHistory, getVersion, getDiff } from '../services/history/history.service';
+import { createVersion, getHistory, getVersion, getDiff, countManual } from '../services/history/history.service';
 import { db } from '../config/db';
 
 const FAKE_VERSION = {
@@ -57,7 +64,7 @@ describe('M7 — Versionsverlauf (Routen)', () => {
 
       const res = await request(app)
         .post('/api/sessions/session-123/history')
-        .send({ content: 'SELECT * FROM users' });
+        .send({ content: 'SELECT * FROM users', name: 'erster Entwurf' });
 
       expect(res.status).toBe(201);
       expect(res.body.version_number).toBe(1);
@@ -69,10 +76,31 @@ describe('M7 — Versionsverlauf (Routen)', () => {
 
       await request(app)
         .post('/api/sessions/session-123/history')
-        .send({ content: 'SELECT 1' });
+        .send({ content: 'SELECT 1', name: 'mein Stand' });
 
       // Ohne AUTH_SERVICE_URL setzt authMiddleware req.user = { id: 'dev-user', ... }
-      expect(createVersion).toHaveBeenCalledWith('session-123', 'SELECT 1', 'dev-user');
+      expect(createVersion).toHaveBeenCalledWith('session-123', 'SELECT 1', 'dev-user', { name: 'mein Stand', scope: 'session', kind: 'manual' });
+    });
+
+    it('gibt 400 zurück wenn name fehlt (benannter Stand ist Pflicht)', async () => {
+      const res = await request(app)
+        .post('/api/sessions/session-123/history')
+        .send({ content: 'SELECT 1' });
+
+      expect(res.status).toBe(400);
+      expect(createVersion).not.toHaveBeenCalled();
+    });
+
+    it('gibt 409 zurück wenn der Eimer voll ist', async () => {
+      (countManual as jest.Mock).mockResolvedValueOnce(10); // session-Limit erreicht
+
+      const res = await request(app)
+        .post('/api/sessions/session-123/history')
+        .send({ content: 'SELECT 1', name: 'noch einer' });
+
+      expect(res.status).toBe(409);
+      expect(res.body.bucket).toBe('session');
+      expect(createVersion).not.toHaveBeenCalled();
     });
 
     it('gibt 400 zurück wenn content fehlt oder leer ist', async () => {
@@ -300,6 +328,23 @@ describe('M7 — History Service (Logik)', () => {
 
     expect(v.author_id).toBe('author-xyz');
     expect(v.created_at).toBeInstanceOf(Date);
+  });
+
+  it('createVersion speichert das Modell als model_json (M11)', async () => {
+    dbQuery
+      .mockResolvedValueOnce({ rows: [] }) // BEGIN
+      .mockResolvedValueOnce({ rows: [] }) // pg_advisory_xact_lock
+      .mockResolvedValueOnce({ rows: [{ id: 'v1', session_id: 's', version_number: 1, content: 'x', author_id: 'u', name: null, scope: 'session', kind: 'manual', model_json: { nodes: [{ id: 't1' }], edges: [] }, created_at: new Date() }] }) // INSERT
+      .mockResolvedValueOnce({ rows: [] }); // COMMIT
+
+    const { createVersion: svcCreate } = jest.requireActual('../services/history/history.service');
+    const v = await svcCreate('s', 'SELECT 1', 'u', { name: 'x', scope: 'session', kind: 'manual', modelJson: { nodes: [{ id: 't1' }], edges: [] } });
+
+    const insertCall = (dbQuery.mock.calls as unknown[][]).find(c => typeof c[0] === 'string' && (c[0] as string).includes('INSERT INTO history'))!;
+    expect(insertCall[0]).toContain('model_json');
+    const params = insertCall[1] as unknown[];
+    expect(String(params[params.length - 1])).toContain('"t1"'); // letzter Param = stringified Modell
+    expect(v.model_json).toEqual({ nodes: [{ id: 't1' }], edges: [] });
   });
 
   it('getDiff markiert geänderte Zeilen korrekt mit + und -', async () => {

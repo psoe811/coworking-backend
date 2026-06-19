@@ -41,7 +41,13 @@ CREATE TABLE IF NOT EXISTS history (
     author_id      VARCHAR(255) NOT NULL,
     created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     version_number INTEGER NOT NULL DEFAULT 0,                          -- 003
-    content        TEXT    NOT NULL DEFAULT ''                          -- 003
+    content        TEXT    NOT NULL DEFAULT '',                         -- 003
+    name           TEXT,                                                -- 022: benannter Stand (NULL bei Auto-Slots)
+    scope          VARCHAR(16) NOT NULL DEFAULT 'session',              -- 022: 'session' | 'personal'
+    kind           VARCHAR(16) NOT NULL DEFAULT 'manual',               -- 022: 'manual' | 'auto'
+    model_json     JSONB,                                               -- 024: {nodes,edges} (M11); NULL = reine Textversion
+    CONSTRAINT history_scope_chk CHECK (scope IN ('session', 'personal')),
+    CONSTRAINT history_kind_chk  CHECK (kind  IN ('manual', 'auto'))
 );
 
 -- Peer-Review (vor comments, da comments.review_id darauf zeigt).
@@ -119,13 +125,17 @@ CREATE TABLE IF NOT EXISTS change_log (
     session_id   UUID NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     who_user_id  VARCHAR(255) NOT NULL,
     who_name     VARCHAR(255),
-    what         VARCHAR(16)  NOT NULL,                                 -- insert | delete | format
-    where_index  INTEGER      NOT NULL,
-    where_length INTEGER      NOT NULL,
+    what         VARCHAR(16)  NOT NULL,                                 -- Text: insert|delete|format · Modell: node.*/edge.*/field.changed
+    where_index  INTEGER,                                               -- 023: nullable (NULL bei Modell-Events)
+    where_length INTEGER,                                               -- 023: nullable
     severity     VARCHAR(16),                                           -- NULL = Feed; info|warning = Konflikt
     created_at   TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
     why_kind     VARCHAR(16),                                           -- 018: 'comment' | 'review'
-    why_ref      UUID                                                   -- 018
+    why_ref      UUID,                                                  -- 018
+    target       VARCHAR(8) NOT NULL DEFAULT 'text',                    -- 023: 'text' | 'model'
+    where_element VARCHAR(255),                                         -- 023: elementId (Knoten)
+    where_edge    VARCHAR(255),                                         -- 023: edgeId (Kante)
+    where_field   VARCHAR(255)                                          -- 023: geändertes Feld
 );
 
 -- C5: Session-Chat-Verlauf.
@@ -155,6 +165,7 @@ CREATE TABLE IF NOT EXISTS session_tasks (
 -- documents: kein eigener session_id-Index — der UNIQUE-Constraint liefert ihn.
 CREATE INDEX IF NOT EXISTS idx_history_session_id        ON history(session_id);
 CREATE INDEX IF NOT EXISTS idx_history_version           ON history(session_id, version_number);
+CREATE INDEX IF NOT EXISTS idx_history_bucket            ON history(session_id, scope, author_id, kind);  -- 022
 CREATE INDEX IF NOT EXISTS idx_reviews_session_id        ON reviews(session_id);
 CREATE INDEX IF NOT EXISTS idx_reviews_version_id        ON reviews(version_id);
 CREATE INDEX IF NOT EXISTS idx_comments_session_id       ON comments(session_id);

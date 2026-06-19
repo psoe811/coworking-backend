@@ -48,10 +48,14 @@ export function edges(doc: Y.Doc): Y.Array<Y.Map<unknown>> {
 // Knoten anlegen/aktualisieren: jedes Feld liegt einzeln in der Y.Map → zwei Nutzer können
 // verschiedene Felder/Knoten gleichzeitig ändern, ohne sich gegenseitig zu überschreiben.
 export function upsertNode(doc: Y.Doc, node: ModelNode): void {
-  const map = elements(doc);
-  let yn = map.get(node.id);
-  if (!yn) { yn = new Y.Map<unknown>(); map.set(node.id, yn); }
-  for (const [k, v] of Object.entries(node)) yn.set(k, v);
+  // In EINER Transaktion: atomar für alle Beobachter (Sync + Schicht 2) und ein einziger
+  // Event-Batch statt eines pro Feld.
+  doc.transact(() => {
+    const map = elements(doc);
+    let yn = map.get(node.id);
+    if (!yn) { yn = new Y.Map<unknown>(); map.set(node.id, yn); }
+    for (const [k, v] of Object.entries(node)) yn.set(k, v);
+  });
 }
 
 export function readNode(yn: Y.Map<unknown>): ModelNode {
@@ -63,9 +67,11 @@ export function removeNode(doc: Y.Doc, id: string): void {
 }
 
 export function addEdge(doc: Y.Doc, edge: ModelEdge): void {
-  const ye = new Y.Map<unknown>();
-  for (const [k, v] of Object.entries(edge)) ye.set(k, v);
-  edges(doc).push([ye]);
+  doc.transact(() => {
+    const ye = new Y.Map<unknown>();
+    for (const [k, v] of Object.entries(edge)) ye.set(k, v);
+    edges(doc).push([ye]);
+  });
 }
 
 // Plain-JSON-Sicht des ganzen Modells (für Export/Debug/FE-Initialrender).
