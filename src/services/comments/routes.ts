@@ -8,7 +8,7 @@ import { broadcastToSession } from '../websocket/controller';
 import { notifyCommentReply, notifyMentions, notifyNewComment } from '../notifications/notification.service';
 import { COMMENT_COLS } from './comments.repository';
 import { UUID_REGEX } from '../../utils/validation';
-import { requireSessionMember, requireFeedback, canSeeInternal, getSessionRole, ensureFeedbackRole } from '../../middleware/authorization';
+import { requireSessionMember, requireComment, canSeeInternal, canSeeComments, getSessionRole, ensureCommenter } from '../../middleware/authorization';
 
 export const commentRoutes = Router();
 
@@ -26,7 +26,7 @@ export const commentRoutes = Router();
  * @returns {404} Session nicht gefunden (FK-Violation)
  * @returns {500} Datenbankfehler
  */
-commentRoutes.post('/sessions/:id/comments', requireFeedback, async (req: Request, res: Response) => {
+commentRoutes.post('/sessions/:id/comments', requireComment, async (req: Request, res: Response) => {
     const { id } = req.params;
     const { content, position, parent_id, review_id } = req.body;
     const author_id = req.user!.id;
@@ -133,9 +133,15 @@ commentRoutes.get('/sessions/:id/comments', requireSessionMember, async (req: Re
     const onlyOpen = req.query.resolved === 'false';
 
     try {
-        // Globaler Schalter: hat das Team die Kommentare ausgeblendet, sehen reviewer/viewer keine.
+        const role = await getSessionRole(req.user!.id, id);
+        // spectator sieht keine Kommentare (nur das Modell).
+        if (!canSeeComments(role)) {
+            res.status(403).json({ error: { message: 'Diese Rolle darf keine Kommentare sehen', status: 403 } });
+            return;
+        }
+        // Globaler Schalter: hat das Team die Kommentare ausgeblendet, sehen commentator keine.
         // owner/member (das Team) sehen immer alles. Dev-Modus: jeder gilt als 'owner'.
-        if (!canSeeInternal(await getSessionRole(req.user!.id, id))) {
+        if (!canSeeInternal(role)) {
             const s = await db.query('SELECT comments_hidden_for_reviewers FROM sessions WHERE id = $1', [id]);
             if (s.rows[0]?.comments_hidden_for_reviewers) {
                 res.json([]);
@@ -175,7 +181,7 @@ commentRoutes.patch('/comments/:id/resolve', async (req: Request, res: Response)
             res.status(404).json({ error: { message: 'Kommentar nicht gefunden', status: 404 } });
             return;
         }
-        if (!(await ensureFeedbackRole(userId, existing.rows[0].session_id, res))) return;
+        if (!(await ensureCommenter(userId, existing.rows[0].session_id, res))) return;
         // Schon aufgelöst → idempotent: aktuellen Stand zurückgeben, kein erneuter Broadcast.
         if (existing.rows[0].resolved_at !== null) {
             res.json(existing.rows[0]);
@@ -214,7 +220,7 @@ commentRoutes.patch('/comments/:id/reopen', async (req: Request, res: Response) 
             res.status(404).json({ error: { message: 'Kommentar nicht gefunden', status: 404 } });
             return;
         }
-        if (!(await ensureFeedbackRole(userId, existing.rows[0].session_id, res))) return;
+        if (!(await ensureCommenter(userId, existing.rows[0].session_id, res))) return;
         // Schon offen → idempotent.
         if (existing.rows[0].resolved_at === null) {
             res.json(existing.rows[0]);

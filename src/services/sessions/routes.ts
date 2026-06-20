@@ -176,8 +176,7 @@ sessionRoutes.get('/:id/reviews', requireSessionMember, async (req: Request, res
   const { id } = req.params;
   try {
     const result = await db.query(
-      `SELECT id, session_id, requester_id, reviewer_id,
-              status, feedback, created_at
+      `SELECT id, session_id, requester_id, status, version_id, audience, created_at
        FROM reviews
        WHERE session_id = $1
        ORDER BY created_at DESC`,
@@ -219,7 +218,7 @@ sessionRoutes.patch('/:id/comment-visibility', async (req: Request, res: Respons
 });
 
 // POST /sessions/:id/members — Mitglied hinzufügen (nur Owner). Optionale Rolle: member|reviewer|viewer.
-const ASSIGNABLE_ROLES = ['member', 'reviewer', 'viewer'] as const;
+const ASSIGNABLE_ROLES = ['member', 'commentator', 'spectator'] as const;
 sessionRoutes.post('/:id/members', async (req: Request, res: Response) => {
   const { id } = req.params;
   const requestingUserId = req.user!.id;

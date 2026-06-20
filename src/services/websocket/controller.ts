@@ -411,6 +411,16 @@ export function broadcastToSession(sessionId: string, data: unknown): void {
     .catch((err) => logger.error({ err, sessionId }, '[Pub/Sub] Publish Fehler'));
 }
 
+// Auto-Sicherung des aktuellen geteilten Live-Stands (Text + Modell) in einen benannten Session-
+// Auto-Slot — für Restore/Veröffentlichen, damit beides immer rückholbar ist. Tut nichts, wenn
+// das Doc gerade nicht geladen ist (niemand verbunden → kein „aktueller" Stand zu schützen).
+export async function buildPreSnapshot(sessionId: string, name: string, author: string): Promise<void> {
+  const liveDoc = yjsDocs.get(sessionId);
+  if (!liveDoc) return;
+  const content = liveDoc.getText('content').toString();
+  await upsertAutoVersion(sessionId, author, content, 'session', modelOf(liveDoc), name);
+}
+
 // Schließt alle offenen WebSocket-Verbindungen und den WebSocket-Server.
 // Muss vor httpServer.close() aufgerufen werden — sonst wartet httpServer.close()
 // ewig auf das Ende der lang-lebigen WS-Verbindungen und der Callback feuert nie.

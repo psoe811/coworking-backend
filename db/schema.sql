@@ -37,7 +37,6 @@ CREATE TABLE IF NOT EXISTS documents (
 CREATE TABLE IF NOT EXISTS history (
     id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     session_id     UUID NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-    diff           JSONB,
     author_id      VARCHAR(255) NOT NULL,
     created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     version_number INTEGER NOT NULL DEFAULT 0,                          -- 003
@@ -55,13 +54,42 @@ CREATE TABLE IF NOT EXISTS history (
 CREATE TABLE IF NOT EXISTS reviews (
     id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     session_id   UUID NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-    reviewer_id  VARCHAR(255),                                          -- 001 NOT NULL → 002 nullable (unclaimed möglich)
     status       VARCHAR(50) NOT NULL DEFAULT 'offen'
                  CHECK (status IN ('offen', 'in_review', 'abgeschlossen')),
-    feedback     TEXT,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     requester_id VARCHAR(255) NOT NULL,                                 -- 002 add → 007 NOT NULL
-    version_id   UUID REFERENCES history(id) ON DELETE SET NULL         -- 008
+    version_id   UUID REFERENCES history(id) ON DELETE SET NULL,        -- 008
+    audience     VARCHAR(10) NOT NULL DEFAULT 'all'                     -- 027: 'all' | 'selected'
+                 CHECK (audience IN ('all', 'selected'))
+    -- 027: reviewer_id + feedback ENTFERNT → Reviewer/Feedback stehen in review_feedback (Multi-Reviewer).
+);
+
+-- 027: gezielt angefragte Reviewer (nur bei audience='selected').
+CREATE TABLE IF NOT EXISTS review_assignees (
+    review_id UUID NOT NULL REFERENCES reviews(id) ON DELETE CASCADE,
+    user_id   VARCHAR(255) NOT NULL,
+    PRIMARY KEY (review_id, user_id)
+);
+
+-- 027: je Reviewer ein eigenes Feedback (Multi-Reviewer).
+CREATE TABLE IF NOT EXISTS review_feedback (
+    id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    review_id  UUID NOT NULL REFERENCES reviews(id) ON DELETE CASCADE,
+    author_id  VARCHAR(255) NOT NULL,
+    feedback   TEXT NOT NULL,
+    verdict    VARCHAR(20) CHECK (verdict IS NULL OR verdict IN ('approved', 'changes_requested', 'rejected')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (review_id, author_id)
+);
+
+-- 026: privates Arbeitsmodell (Entwurf) je (Session, Nutzer).
+CREATE TABLE IF NOT EXISTS session_drafts (
+    session_id UUID NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    user_id    VARCHAR(255) NOT NULL,
+    content    TEXT NOT NULL DEFAULT '',
+    model_json JSONB,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (session_id, user_id)
 );
 
 -- Kommentare/Threads (M8/M18/M23).
@@ -105,7 +133,7 @@ CREATE TABLE IF NOT EXISTS session_members (
     added_at   TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
     PRIMARY KEY (session_id, user_id),
     CONSTRAINT session_members_role_chk
-        CHECK (role IN ('owner', 'member', 'reviewer', 'viewer'))       -- 017
+        CHECK (role IN ('owner', 'member', 'commentator', 'spectator')) -- 017 → 025 (umbenannt)
 );
 
 -- Punkt 2: persistente Autorschaft (Yjs-ClientID → Nutzer).
@@ -166,6 +194,8 @@ CREATE TABLE IF NOT EXISTS session_tasks (
 CREATE INDEX IF NOT EXISTS idx_history_session_id        ON history(session_id);
 CREATE INDEX IF NOT EXISTS idx_history_version           ON history(session_id, version_number);
 CREATE INDEX IF NOT EXISTS idx_history_bucket            ON history(session_id, scope, author_id, kind);  -- 022
+CREATE INDEX IF NOT EXISTS idx_review_feedback_review    ON review_feedback(review_id);                    -- 027
+CREATE INDEX IF NOT EXISTS idx_review_assignees_user     ON review_assignees(user_id);                     -- 028
 CREATE INDEX IF NOT EXISTS idx_reviews_session_id        ON reviews(session_id);
 CREATE INDEX IF NOT EXISTS idx_reviews_version_id        ON reviews(version_id);
 CREATE INDEX IF NOT EXISTS idx_comments_session_id       ON comments(session_id);

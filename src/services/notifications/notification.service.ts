@@ -8,7 +8,7 @@ const NOTIF_COLS = 'id, user_id, session_id, type, ref_id, read_at, created_at';
 
 // Minimale Formen der übergebenen Objekte (kommen aus DB-Rows der jeweiligen Route).
 interface CommentLike { id: string; session_id: string; author_id: string; parent_id: string | null; content?: string; }
-interface ReviewLike { id: string; session_id: string; requester_id: string; reviewer_id: string | null; }
+interface ReviewLike { id: string; session_id: string; requester_id: string; }
 
 // ── Low-level ────────────────────────────────────────────────────────────────
 export async function createNotification(
@@ -178,9 +178,16 @@ export async function notifyMentions(comment: CommentLike): Promise<void> {
   }
 }
 
-// Neue Review-Anfrage → Session-Ersteller informieren (außer er ist selbst der Anfragende).
-export async function notifyReviewCreated(review: ReviewLike): Promise<void> {
+// Neue Review-Anfrage → gezielt angefragte Reviewer informieren (bzw. den Session-Ersteller).
+export async function notifyReviewCreated(review: ReviewLike, assignees: string[] = []): Promise<void> {
   try {
+    if (assignees.length > 0) {
+      for (const u of assignees) {
+        if (u !== review.requester_id) await safeNotify(u, review.session_id, 'review_requested', review.id);
+      }
+      return;
+    }
+    // audience='all': den Session-Ersteller informieren (außer er ist selbst der Anfragende).
     const { rows } = await db.query('SELECT created_by FROM sessions WHERE id = $1', [review.session_id]);
     const creator = rows[0]?.created_by as string | undefined;
     if (creator && creator !== review.requester_id) {
@@ -191,15 +198,9 @@ export async function notifyReviewCreated(review: ReviewLike): Promise<void> {
   }
 }
 
-// Review übernommen / Feedback gegeben → den Anfragenden informieren (außer er ist selbst der Reviewer).
-export async function notifyReviewClaimed(review: ReviewLike): Promise<void> {
-  if (review.requester_id && review.requester_id !== review.reviewer_id) {
-    await safeNotify(review.requester_id, review.session_id, 'review_claimed', review.id);
-  }
-}
-
-export async function notifyReviewFeedback(review: ReviewLike): Promise<void> {
-  if (review.requester_id && review.requester_id !== review.reviewer_id) {
+// Feedback gegeben → den Anfragenden informieren (nicht, wenn er selbst der Reviewer war).
+export async function notifyReviewFeedback(review: ReviewLike, authorId?: string): Promise<void> {
+  if (review.requester_id && review.requester_id !== authorId) {
     await safeNotify(review.requester_id, review.session_id, 'review_feedback', review.id);
   }
 }

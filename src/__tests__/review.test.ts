@@ -1,426 +1,146 @@
-// M9 — Peer Review Tests
+// Peer Review (Umbau) — Multi-Reviewer, Adressierung (audience/assignees), version_id Pflicht.
+// review.service gemockt → Routen-Logik isoliert; db nur für die Versions-Existenzprüfung.
 import request from 'supertest';
+
+jest.mock('../config/db', () => ({ db: { query: jest.fn() } }));
+jest.mock('../services/websocket/controller', () => ({ broadcastToSession: jest.fn() }));
+jest.mock('../services/notifications/notification.service', () => ({
+  notifyReviewCreated: jest.fn(),
+  notifyReviewFeedback: jest.fn(),
+}));
+jest.mock('../services/reviews/review.service', () => ({
+  createReview:  jest.fn(),
+  getReview:     jest.fn(),
+  getReviewMeta: jest.fn(),
+  isAssignee:    jest.fn(),
+  addFeedback:   jest.fn(),
+  closeReview:   jest.fn(),
+}));
+
 import { app } from '../app';
 import { db } from '../config/db';
 import { broadcastToSession } from '../services/websocket/controller';
+import { createReview, getReview, getReviewMeta, isAssignee, addFeedback, closeReview } from '../services/reviews/review.service';
 
-jest.mock('../config/db', () => ({
-    db: {
-        query: jest.fn(),
-    },
-}));
+const SID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+const VID = '11111111-2222-3333-4444-555555555555';
+const RID = '99999999-8888-7777-6666-555555555555';
 
-jest.mock('../services/websocket/controller', () => ({
-    broadcastToSession: jest.fn(),
-}));
-
-// M17: Notification-Service mocken — Wiring-Aufrufe der Routen sollen hier keine DB-Queries auslösen.
-jest.mock('../services/notifications/notification.service', () => ({
-    notifyReviewCreated: jest.fn(),
-    notifyReviewClaimed: jest.fn(),
-    notifyReviewFeedback: jest.fn(),
-}));
-
-const SESSION_UUID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
-
-const FAKE_REVIEW = {
-    id: 'review-123',
-    session_id: SESSION_UUID,
-    requester_id: 'user-1',
-    reviewer_id: null,
-    status: 'offen',
-    feedback: null,
-    created_at: '2026-05-10T12:00:00.000Z',
+const AGG = {
+  id: RID, session_id: SID, requester_id: 'dev-user', status: 'offen',
+  version_id: VID, audience: 'all', created_at: 't',
+  version: { version_number: 3, content: 'SELECT 1', model_json: null },
+  assignees: [], feedback: [], comments: [], open_comments: 0, resolved_comments: 0,
 };
 
-describe('M9 — Peer Review Workflow', () => {
-    beforeEach(() => {
-        jest.clearAllMocks();
-        (db.query as jest.Mock).mockReset();
-    });
-
-    describe('POST /api/reviews', () => {
-        it('erstellt eine neue Review und gibt 201 zurück', async () => {
-            (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [FAKE_REVIEW] });
-
-            const res = await request(app)
-                .post('/api/reviews')
-                .send({ sessionId: SESSION_UUID });
-
-            expect(res.status).toBe(201);
-            expect(res.body.id).toBe('review-123');
-            expect(res.body.requester_id).toBe('user-1');
-            expect(res.body.status).toBe('offen');
-        });
-
-        it('gibt 400 zurück wenn sessionId fehlt', async () => {
-            const res = await request(app)
-                .post('/api/reviews')
-                .send({});
-
-            expect(res.status).toBe(400);
-        });
-
-        it('gibt 404 zurück wenn Session nicht existiert', async () => {
-            const fkError = Object.assign(new Error('FK violation'), { code: '23503' });
-            (db.query as jest.Mock).mockRejectedValueOnce(fkError);
-
-            const res = await request(app)
-                .post('/api/reviews')
-                .send({ sessionId: SESSION_UUID });
-
-            expect(res.status).toBe(404);
-        });
-
-        it('sendet WebSocket-Broadcast nach Erstellung', async () => {
-            (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [FAKE_REVIEW] });
-
-            await request(app)
-                .post('/api/reviews')
-                .send({ sessionId: SESSION_UUID });
-
-            expect(broadcastToSession).toHaveBeenCalledWith(SESSION_UUID, {
-                type: 'review.created',
-                payload: FAKE_REVIEW,
-            });
-        });
-    });
-
-    describe('POST /api/reviews/:id/feedback', () => {
-        it('speichert Feedback erfolgreich', async () => {
-            const updatedReview = {
-                ...FAKE_REVIEW,
-                reviewer_id: 'user-2',
-                feedback: 'Sieht gut aus',
-                status: 'abgeschlossen',
-            };
-
-            (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [{ session_id: SESSION_UUID }] }) // N1: pre-fetch session_id
-                .mockResolvedValueOnce({ rows: [updatedReview] });               // Atomarer UPDATE → abgeschlossen
-
-            const res = await request(app)
-                .post('/api/reviews/review-123/feedback')
-                .send({ feedback: 'Sieht gut aus' });
-
-            expect(res.status).toBe(200);
-            expect(res.body.feedback).toBe('Sieht gut aus');
-            expect(res.body.status).toBe('abgeschlossen');
-            expect(res.body.reviewer_id).toBe('user-2');
-        });
-
-        it('gibt 400 zurück bei leerem Feedback', async () => {
-            const res = await request(app)
-                .post('/api/reviews/review-123/feedback')
-                .send({ feedback: '' });
-
-            expect(res.status).toBe(400);
-        });
-
-        it('gibt 400 zurück wenn feedback fehlt', async () => {
-            const res = await request(app)
-                .post('/api/reviews/review-123/feedback')
-                .send({});
-
-            expect(res.status).toBe(400);
-        });
-
-        it('gibt 404 zurück wenn Review nicht existiert', async () => {
-            (db.query as jest.Mock).mockResolvedValueOnce({ rows: [] });
-
-            const res = await request(app)
-                .post('/api/reviews/nicht-da/feedback')
-                .send({ feedback: 'Test' });
-
-            expect(res.status).toBe(404);
-        });
-    });
-
-    describe('GET /api/reviews/:id', () => {
-        it('gibt eine Review zurück', async () => {
-            (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [{ session_id: SESSION_UUID }] }) // N1: pre-fetch session_id
-                .mockResolvedValueOnce({ rows: [FAKE_REVIEW] })                  // Review
-                .mockResolvedValueOnce({ rows: [] });                            // M23: zugehörige Kommentare
-
-            const res = await request(app).get('/api/reviews/review-123');
-
-            expect(res.status).toBe(200);
-            expect(res.body.id).toBe('review-123');
-        });
-
-        it('gibt 404 zurück wenn Review nicht existiert', async () => {
-            (db.query as jest.Mock).mockResolvedValueOnce({
-                rows: [],
-            });
-
-            const res = await request(app).get('/api/reviews/nicht-da');
-
-            expect(res.status).toBe(404);
-        });
-
-        // Abnahmekriterium M9 #3: Status-Workflow offen → in_review → abgeschlossen.
-        // GET muss den Zwischenstatus in_review korrekt zurückgeben.
-        it('gibt Status in_review zurück wenn der Reviewer bereits begonnen hat', async () => {
-            const inReviewEntry = { ...FAKE_REVIEW, status: 'in_review', reviewer_id: 'user-2' };
-            (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [{ session_id: SESSION_UUID }] }) // N1: pre-fetch session_id
-                .mockResolvedValueOnce({ rows: [inReviewEntry] })                // Review
-                .mockResolvedValueOnce({ rows: [] });                            // M23: zugehörige Kommentare
-
-            const res = await request(app).get('/api/reviews/review-123');
-
-            expect(res.status).toBe(200);
-            expect(res.body.status).toBe('in_review');
-            expect(res.body.reviewer_id).toBe('user-2');
-        });
-    });
-
-    // ── Status-Workflow Tests ──────────────────────────────────────────────────
-    // Abnahmekriterium M9 #3: Status wechselt korrekt durch alle Stufen.
-
-    describe('Status-Workflow', () => {
-        it('neu erstellte Review hat immer den Status "offen"', async () => {
-            (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [{ ...FAKE_REVIEW, status: 'offen' }] });
-
-            const res = await request(app)
-                .post('/api/reviews')
-                .send({ sessionId: SESSION_UUID });
-
-            expect(res.body.status).toBe('offen');
-        });
-
-        it('nach Feedback hat die Review Status "abgeschlossen", reviewer_id und feedback sind gesetzt', async () => {
-            const completed = {
-                ...FAKE_REVIEW,
-                status: 'abgeschlossen',
-                reviewer_id: 'user-2',
-                feedback: 'Alles korrekt',
-            };
-            (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [{ session_id: SESSION_UUID }] }) // N1: pre-fetch session_id
-                .mockResolvedValueOnce({ rows: [completed] });                   // Atomarer UPDATE → abgeschlossen
-
-            const res = await request(app)
-                .post('/api/reviews/review-123/feedback')
-                .send({ feedback: 'Alles korrekt' });
-
-            expect(res.body.status).toBe('abgeschlossen');
-            expect(res.body.reviewer_id).toBe('user-2');
-            expect(res.body.feedback).toBe('Alles korrekt');
-        });
-
-        it('Feedback mit führenden und nachgestellten Leerzeichen wird angenommen (wird getrimmt)', async () => {
-            const completed = { ...FAKE_REVIEW, status: 'abgeschlossen', reviewer_id: 'user-2', feedback: 'Sieht gut aus' };
-            (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [{ session_id: SESSION_UUID }] }) // N1: pre-fetch session_id
-                .mockResolvedValueOnce({ rows: [completed] });                   // Atomarer UPDATE
-
-            const res = await request(app)
-                .post('/api/reviews/review-123/feedback')
-                .send({ feedback: '  Sieht gut aus  ' });
-
-            expect(res.status).toBe(200);
-        });
-
-        it('Feedback das nur aus Leerzeichen besteht wird abgelehnt (400)', async () => {
-            const res = await request(app)
-                .post('/api/reviews/review-123/feedback')
-                .send({ feedback: '     ' });
-
-            expect(res.status).toBe(400);
-        });
-
-        // Abnahmekriterium M9 #3: Übergang direkt auf abgeschlossen via atomarem UPDATE.
-        // Reviewer-ID, Feedback und Status werden in einer einzigen Query gesetzt.
-        it('setzt Status, reviewer_id und feedback in einem atomaren Query direkt auf "abgeschlossen"', async () => {
-            const completed = { ...FAKE_REVIEW, status: 'abgeschlossen', reviewer_id: 'user-2', feedback: 'LGTM' };
-
-            (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [{ session_id: SESSION_UUID }] }) // N1: pre-fetch session_id
-                .mockResolvedValueOnce({ rows: [completed] });                   // atomarer UPDATE → abgeschlossen
-
-            const res = await request(app)
-                .post('/api/reviews/review-123/feedback')
-                .send({ feedback: 'LGTM' });
-
-            expect(res.status).toBe(200);
-            expect(res.body.status).toBe('abgeschlossen');
-
-            // 2 Queries: N1-pre-fetch (SELECT session_id) + atomarer UPDATE (kein 2-Schritt-Prozess).
-            expect(db.query).toHaveBeenCalledTimes(2);
-
-            // Der zweite Query (Service) muss direkt auf abgeschlossen setzen.
-            const sql = (db.query as jest.Mock).mock.calls[1][0] as string;
-            expect(sql).toContain('abgeschlossen');
-        });
-    });
-
-    // ── Broadcast-Tests ───────────────────────────────────────────────────────
-    // Abnahmekriterium M9 #1: Nutzer B erhält WebSocket-Benachrichtigung.
-
-    describe('WebSocket-Broadcasts', () => {
-        it('sendet nach Feedback-Abgabe einen Broadcast mit Typ "review.feedback_added"', async () => {
-            const completed = {
-                ...FAKE_REVIEW,
-                session_id: SESSION_UUID,
-                status: 'abgeschlossen',
-                reviewer_id: 'user-2',
-                feedback: 'LGTM',
-            };
-            (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [{ session_id: SESSION_UUID }] }) // N1: pre-fetch session_id
-                .mockResolvedValueOnce({ rows: [completed] });                   // Atomarer UPDATE → abgeschlossen
-
-            await request(app)
-                .post('/api/reviews/review-123/feedback')
-                .send({ feedback: 'LGTM' });
-
-            expect(broadcastToSession).toHaveBeenCalledWith(SESSION_UUID, {
-                type: 'review.feedback_added',
-                payload: completed,
-            });
-        });
-
-        it('sendet keinen Broadcast wenn das Review beim Feedback nicht gefunden wird', async () => {
-            (db.query as jest.Mock).mockResolvedValueOnce({ rows: [] });
-
-            await request(app)
-                .post('/api/reviews/nicht-da/feedback')
-                .send({ feedback: 'Test' });
-
-            expect(broadcastToSession).not.toHaveBeenCalled();
-        });
-
-        it('sendet keinen Broadcast wenn feedback fehlt (400-Pfad)', async () => {
-            await request(app)
-                .post('/api/reviews/review-123/feedback')
-                .send({});
-
-            expect(broadcastToSession).not.toHaveBeenCalled();
-        });
-    });
-
-    // ── Versions-Bindung ──────────────────────────────────────────────────────
-    // Abnahmekriterium M9 #4: Review ist an eine Session und optional eine Version gebunden.
-
-    describe('Versions-Bindung', () => {
-        it('erstellt eine Review die optional an eine Version gebunden ist', async () => {
-            const reviewWithVersion = { ...FAKE_REVIEW, version_id: '11111111-2222-3333-4444-555555555555' };
-            (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [reviewWithVersion] });
-
-            const res = await request(app)
-                .post('/api/reviews')
-                .send({ sessionId: SESSION_UUID, versionId: '11111111-2222-3333-4444-555555555555' });
-
-            expect(res.status).toBe(201);
-            expect(res.body.version_id).toBe('11111111-2222-3333-4444-555555555555');
-        });
-
-        it('übergibt versionId korrekt als SQL-Parameter an die Datenbank', async () => {
-            const reviewWithVersion = { ...FAKE_REVIEW, version_id: '11111111-2222-3333-4444-555555555555' };
-            (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [reviewWithVersion] });
-
-            await request(app)
-                .post('/api/reviews')
-                .send({ sessionId: SESSION_UUID, versionId: '11111111-2222-3333-4444-555555555555' });
-
-            const callParams = (db.query as jest.Mock).mock.calls[0][1] as unknown[];
-            expect(callParams).toContain('11111111-2222-3333-4444-555555555555');
-        });
-
-        it('übergibt null als version_id wenn keine Version angegeben wird', async () => {
-            (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [FAKE_REVIEW] });
-
-            await request(app)
-                .post('/api/reviews')
-                .send({ sessionId: SESSION_UUID });
-
-            const callParams = (db.query as jest.Mock).mock.calls[0][1] as unknown[];
-            expect(callParams[2]).toBeNull();
-        });
-
-        it('erstellt eine Review ohne version_id wenn keine Version angegeben wird', async () => {
-            (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [FAKE_REVIEW] });
-
-            const res = await request(app)
-                .post('/api/reviews')
-                .send({ sessionId: SESSION_UUID });
-
-            expect(res.status).toBe(201);
-            expect(res.body.version_id).toBeUndefined();
-        });
-
-        it('GET gibt version_id zurück wenn die Review an eine Version gebunden ist', async () => {
-            (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [{ session_id: SESSION_UUID }] })                                           // N1: pre-fetch session_id
-                .mockResolvedValueOnce({ rows: [{ ...FAKE_REVIEW, version_id: '11111111-2222-3333-4444-555555555555' }] }) // Review
-                .mockResolvedValueOnce({ rows: [] });                                                                       // M23: zugehörige Kommentare
-
-            const res = await request(app).get('/api/reviews/review-123');
-
-            expect(res.status).toBe(200);
-            expect(res.body.version_id).toBe('11111111-2222-3333-4444-555555555555');
-        });
-    });
-
-    // ── Claim-Route (offen → in_review) ──────────────────────────────────────
-    // Abnahmekriterium M9 #3: Status-Workflow offen → in_review → abgeschlossen.
-    // POST /reviews/:id/claim setzt den Status auf in_review und weist den Reviewer zu.
-
-    describe('POST /api/reviews/:id/claim', () => {
-        const CLAIMED_REVIEW = {
-            ...FAKE_REVIEW,
-            status: 'in_review',
-            reviewer_id: 'user-2',
-        };
-
-        it('setzt Status auf in_review und gibt 200 zurück', async () => {
-            (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [{ session_id: SESSION_UUID }] }) // N1: pre-fetch session_id
-                .mockResolvedValueOnce({ rows: [CLAIMED_REVIEW] });
-
-            const res = await request(app).post('/api/reviews/review-123/claim').send({});
-
-            expect(res.status).toBe(200);
-            expect(res.body.status).toBe('in_review');
-            expect(res.body.reviewer_id).toBe('user-2');
-        });
-
-        it('gibt 404 zurück wenn die Review nicht existiert oder nicht mehr offen ist', async () => {
-            (db.query as jest.Mock).mockResolvedValueOnce({ rows: [] });
-
-            const res = await request(app).post('/api/reviews/nicht-da/claim').send({});
-
-            expect(res.status).toBe(404);
-        });
-
-        it('sendet einen Broadcast mit Typ "review.claimed" nach erfolgreichem Claim', async () => {
-            (db.query as jest.Mock)
-                .mockResolvedValueOnce({ rows: [{ session_id: SESSION_UUID }] }) // N1: pre-fetch session_id
-                .mockResolvedValueOnce({ rows: [CLAIMED_REVIEW] });
-
-            await request(app).post('/api/reviews/review-123/claim').send({});
-
-            expect(broadcastToSession).toHaveBeenCalledWith(SESSION_UUID, {
-                type: 'review.claimed',
-                payload: CLAIMED_REVIEW,
-            });
-        });
-
-        it('sendet keinen Broadcast wenn das Review nicht gefunden wird', async () => {
-            (db.query as jest.Mock).mockResolvedValueOnce({ rows: [] });
-
-            await request(app).post('/api/reviews/nicht-da/claim').send({});
-
-            expect(broadcastToSession).not.toHaveBeenCalled();
-        });
-    });
+beforeEach(() => {
+  // mockReset (nicht nur clear) — leert auch die mockResolvedValueOnce-Queues, damit
+  // nicht-konsumierte Werte (z. B. bei 400-Pfaden vor dem Service-Aufruf) nicht überlaufen.
+  [createReview, getReview, getReviewMeta, isAssignee, addFeedback, closeReview, db.query, broadcastToSession]
+    .forEach((f) => (f as jest.Mock).mockReset());
+});
+
+describe('POST /api/reviews — Anfrage anlegen', () => {
+  it('201 mit eingebetteter Version + Broadcast (audience=all)', async () => {
+    (db.query as jest.Mock).mockResolvedValueOnce({ rows: [{ session_id: SID }] }); // Versions-Check
+    (createReview as jest.Mock).mockResolvedValueOnce({ id: RID });
+    (getReview as jest.Mock).mockResolvedValueOnce(AGG);
+
+    const res = await request(app).post('/api/reviews').send({ sessionId: SID, versionId: VID });
+    expect(res.status).toBe(201);
+    expect(res.body.version.content).toBe('SELECT 1');
+    expect(broadcastToSession).toHaveBeenCalledWith(SID, expect.objectContaining({ type: 'review.created' }));
+  });
+
+  it('400 wenn versionId fehlt (Pflicht)', async () => {
+    const res = await request(app).post('/api/reviews').send({ sessionId: SID });
+    expect(res.status).toBe(400);
+    expect(createReview).not.toHaveBeenCalled();
+  });
+
+  it('400 wenn audience=selected ohne assignees', async () => {
+    const res = await request(app).post('/api/reviews').send({ sessionId: SID, versionId: VID, audience: 'selected', assignees: [] });
+    expect(res.status).toBe(400);
+  });
+
+  it('400 wenn die Version zu einer anderen Session gehört', async () => {
+    (db.query as jest.Mock).mockResolvedValueOnce({ rows: [{ session_id: 'andere' }] });
+    const res = await request(app).post('/api/reviews').send({ sessionId: SID, versionId: VID });
+    expect(res.status).toBe(400);
+    expect(createReview).not.toHaveBeenCalled();
+  });
+
+  it('gezielt: createReview bekommt audience=selected + assignees', async () => {
+    (db.query as jest.Mock).mockResolvedValueOnce({ rows: [{ session_id: SID }] });
+    (createReview as jest.Mock).mockResolvedValueOnce({ id: RID });
+    (getReview as jest.Mock).mockResolvedValueOnce(AGG);
+
+    await request(app).post('/api/reviews').send({ sessionId: SID, versionId: VID, audience: 'selected', assignees: ['bob', 'carol'] });
+    expect(createReview).toHaveBeenCalledWith(SID, 'dev-user', VID, 'selected', ['bob', 'carol']);
+  });
+});
+
+describe('POST /api/reviews/:id/feedback — mein Feedback', () => {
+  it('200 + Broadcast feedback_added', async () => {
+    (getReviewMeta as jest.Mock).mockResolvedValueOnce({ id: RID, session_id: SID, requester_id: 'someone', audience: 'all' });
+    (addFeedback as jest.Mock).mockResolvedValueOnce({ ...AGG, feedback: [{ author_id: 'dev-user', feedback: 'gut', verdict: 'approved' }] });
+
+    const res = await request(app).post(`/api/reviews/${RID}/feedback`).send({ feedback: 'gut', verdict: 'approved' });
+    expect(res.status).toBe(200);
+    expect(res.body.feedback).toHaveLength(1);
+    expect(broadcastToSession).toHaveBeenCalledWith(SID, expect.objectContaining({ type: 'review.feedback_added' }));
+  });
+
+  it('400 bei leerem Feedback', async () => {
+    const res = await request(app).post(`/api/reviews/${RID}/feedback`).send({ feedback: '   ' });
+    expect(res.status).toBe(400);
+  });
+
+  it('400 bei ungültigem verdict', async () => {
+    (getReviewMeta as jest.Mock).mockResolvedValueOnce({ id: RID, session_id: SID, requester_id: 'x', audience: 'all' });
+    const res = await request(app).post(`/api/reviews/${RID}/feedback`).send({ feedback: 'ok', verdict: 'bogus' });
+    expect(res.status).toBe(400);
+  });
+
+  it('404 wenn Review nicht existiert', async () => {
+    (getReviewMeta as jest.Mock).mockResolvedValueOnce(null);
+    const res = await request(app).post(`/api/reviews/${RID}/feedback`).send({ feedback: 'ok' });
+    expect(res.status).toBe(404);
+  });
+
+  it('403 wenn audience=selected und ich kein Assignee bin', async () => {
+    (getReviewMeta as jest.Mock).mockResolvedValueOnce({ id: RID, session_id: SID, requester_id: 'x', audience: 'selected' });
+    (isAssignee as jest.Mock).mockResolvedValueOnce(false);
+    const res = await request(app).post(`/api/reviews/${RID}/feedback`).send({ feedback: 'ok' });
+    expect(res.status).toBe(403);
+    expect(addFeedback).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /api/reviews/:id/close', () => {
+  it('200 als Anfrager + Broadcast review.closed', async () => {
+    (getReviewMeta as jest.Mock).mockResolvedValueOnce({ id: RID, session_id: SID, requester_id: 'dev-user', audience: 'all' });
+    (closeReview as jest.Mock).mockResolvedValueOnce({ ...AGG, status: 'abgeschlossen' });
+    const res = await request(app).post(`/api/reviews/${RID}/close`).send({});
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('abgeschlossen');
+    expect(broadcastToSession).toHaveBeenCalledWith(SID, expect.objectContaining({ type: 'review.closed' }));
+  });
+});
+
+describe('GET /api/reviews/:id', () => {
+  it('200 mit Aggregat (Version + Feedback-Liste)', async () => {
+    (getReviewMeta as jest.Mock).mockResolvedValueOnce({ id: RID, session_id: SID });
+    (getReview as jest.Mock).mockResolvedValueOnce(AGG);
+    const res = await request(app).get(`/api/reviews/${RID}`);
+    expect(res.status).toBe(200);
+    expect(res.body.version.version_number).toBe(3);
+    expect(Array.isArray(res.body.feedback)).toBe(true);
+  });
+
+  it('404 wenn Review nicht existiert', async () => {
+    (getReviewMeta as jest.Mock).mockResolvedValueOnce(null);
+    const res = await request(app).get(`/api/reviews/${RID}`);
+    expect(res.status).toBe(404);
+  });
 });

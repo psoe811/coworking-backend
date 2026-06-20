@@ -4,7 +4,7 @@ jest.mock('../config/db', () => ({ db: { query: jest.fn() }, connectDB: jest.fn(
 
 import { db } from '../config/db';
 import {
-  canEditModel, canGiveFeedback, canSeeInternal, getSessionRole, requireRole,
+  canEditModel, canComment, canReview, canSeeComments, canSeeInternal, getSessionRole, requireRole,
 } from '../middleware/authorization';
 
 const mockQuery = db.query as jest.Mock;
@@ -19,22 +19,34 @@ describe('Rechte-Helfer (Berechtigungsmatrix)', () => {
   it('canEditModel nur für owner/member', () => {
     expect(canEditModel('owner')).toBe(true);
     expect(canEditModel('member')).toBe(true);
-    expect(canEditModel('reviewer')).toBe(false);
-    expect(canEditModel('viewer')).toBe(false);
+    expect(canEditModel('commentator')).toBe(false);
+    expect(canEditModel('spectator')).toBe(false);
     expect(canEditModel(null)).toBe(false);
   });
-  it('canGiveFeedback für owner/member/reviewer, nicht viewer', () => {
-    expect(canGiveFeedback('owner')).toBe(true);
-    expect(canGiveFeedback('member')).toBe(true);
-    expect(canGiveFeedback('reviewer')).toBe(true);
-    expect(canGiveFeedback('viewer')).toBe(false);
-    expect(canGiveFeedback(null)).toBe(false);
+  it('canComment für owner/member/commentator, nicht spectator', () => {
+    expect(canComment('owner')).toBe(true);
+    expect(canComment('member')).toBe(true);
+    expect(canComment('commentator')).toBe(true);
+    expect(canComment('spectator')).toBe(false);
+    expect(canComment(null)).toBe(false);
   });
-  it('canSeeInternal nur für das Team (owner/member) — reviewer/viewer NICHT', () => {
+  it('canReview (Peer Review) nur für owner/member', () => {
+    expect(canReview('owner')).toBe(true);
+    expect(canReview('member')).toBe(true);
+    expect(canReview('commentator')).toBe(false);
+    expect(canReview('spectator')).toBe(false);
+    expect(canReview(null)).toBe(false);
+  });
+  it('canSeeComments für owner/member/commentator, nicht spectator', () => {
+    expect(canSeeComments('owner')).toBe(true);
+    expect(canSeeComments('commentator')).toBe(true);
+    expect(canSeeComments('spectator')).toBe(false);
+  });
+  it('canSeeInternal nur für das Team (owner/member) — commentator/spectator NICHT', () => {
     expect(canSeeInternal('owner')).toBe(true);
     expect(canSeeInternal('member')).toBe(true);
-    expect(canSeeInternal('reviewer')).toBe(false); // Dozent sieht interne Kommentare nicht
-    expect(canSeeInternal('viewer')).toBe(false);
+    expect(canSeeInternal('commentator')).toBe(false); // Dozent sieht interne Kommentare nicht
+    expect(canSeeInternal('spectator')).toBe(false);
     expect(canSeeInternal(null)).toBe(false);
   });
 });
@@ -47,8 +59,8 @@ describe('getSessionRole', () => {
   });
   it('Prod: liefert die Rolle aus der DB', async () => {
     process.env.AUTH_SERVICE_URL = 'http://auth';
-    mockQuery.mockResolvedValueOnce({ rows: [{ role: 'viewer' }] });
-    await expect(getSessionRole('u1', 's1')).resolves.toBe('viewer');
+    mockQuery.mockResolvedValueOnce({ rows: [{ role: 'spectator' }] });
+    await expect(getSessionRole('u1', 's1')).resolves.toBe('spectator');
   });
   it('Prod: kein Mitglied → null', async () => {
     process.env.AUTH_SERVICE_URL = 'http://auth';
@@ -71,18 +83,18 @@ describe('requireRole', () => {
 
   it('Dev-Modus: lässt immer durch', async () => {
     delete process.env.AUTH_SERVICE_URL;
-    const { next, status } = await run(requireRole('owner'), 'viewer');
+    const { next, status } = await run(requireRole('owner'), 'spectator');
     expect(next).toHaveBeenCalled();
     expect(status).not.toHaveBeenCalled();
   });
   it('Prod: erlaubte Rolle → next', async () => {
     process.env.AUTH_SERVICE_URL = 'http://auth';
-    const { next } = await run(requireRole('owner', 'member', 'reviewer'), 'reviewer');
+    const { next } = await run(requireRole('owner', 'member', 'commentator'), 'commentator');
     expect(next).toHaveBeenCalled();
   });
-  it('Prod: viewer darf kein Feedback → 403', async () => {
+  it('Prod: spectator darf kein Feedback → 403', async () => {
     process.env.AUTH_SERVICE_URL = 'http://auth';
-    const { next, status, json } = await run(requireRole('owner', 'member', 'reviewer'), 'viewer');
+    const { next, status, json } = await run(requireRole('owner', 'member', 'commentator'), 'spectator');
     expect(next).not.toHaveBeenCalled();
     expect(status).toHaveBeenCalledWith(403);
     expect(json).toHaveBeenCalledWith(expect.objectContaining({ error: expect.objectContaining({ status: 403 }) }));

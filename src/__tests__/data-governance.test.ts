@@ -44,7 +44,8 @@ describe('M21 — DSGVO-Anonymisierung (anonymizeUser)', () => {
       .mockResolvedValueOnce({ rowCount: 2 })    // comments.author_id
       .mockResolvedValueOnce({ rowCount: 0 })    // comments.resolved_by
       .mockResolvedValueOnce({ rowCount: 1 })    // reviews.requester_id
-      .mockResolvedValueOnce({ rowCount: 1 })    // reviews.reviewer_id
+      .mockResolvedValueOnce({ rowCount: 1 })    // review_feedback.author_id
+      .mockResolvedValueOnce({ rowCount: 2 })    // review_assignees DELETE
       .mockResolvedValueOnce({ rowCount: 3 })    // history.author_id
       .mockResolvedValueOnce({ rowCount: 4 })    // notifications DELETE
       .mockResolvedValueOnce({ rowCount: 2 })    // session_views DELETE
@@ -54,18 +55,20 @@ describe('M21 — DSGVO-Anonymisierung (anonymizeUser)', () => {
       .mockResolvedValueOnce({ rowCount: 7 })    // chat_messages UPDATE (C5)
       .mockResolvedValueOnce({ rowCount: 3 })    // session_tasks created_by UPDATE (H7)
       .mockResolvedValueOnce({ rowCount: 1 })    // session_tasks assignee_user_id UPDATE (H7)
+      .mockResolvedValueOnce({ rowCount: 2 })    // session_drafts DELETE
       .mockResolvedValueOnce({});                // COMMIT
 
     const result = await anonymizeUser('user-x');
 
     expect(result).toEqual({
       sessions: 1, comments: 2, comments_resolved: 0,
-      reviews_requester: 1, reviews_reviewer: 1, history: 3,
+      reviews_requester: 1, review_feedback: 1, history: 3,
       notifications_deleted: 4, session_views_deleted: 2,
       session_members_deleted: 1,
       change_log: 5, session_participants: 2,
       chat_messages: 7,
       session_tasks_created: 3, session_tasks_assigned: 1,
+      drafts_deleted: 2,
     });
     // Transaktion korrekt geklammert
     expect((db.query as jest.Mock).mock.calls[0][0]).toBe('BEGIN');

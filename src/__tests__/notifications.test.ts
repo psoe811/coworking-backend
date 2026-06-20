@@ -88,14 +88,14 @@ describe('M17 — Event-Helfer (Empfänger-Logik)', () => {
   it('notifyReviewFeedback benachrichtigt den Anfragenden', async () => {
     (db.query as jest.Mock).mockResolvedValueOnce({ rows: [{ id: 'n1' }] }); // INSERT
 
-    await notifyReviewFeedback({ id: 'r1', session_id: 's1', requester_id: 'alice', reviewer_id: 'bob' });
+    await notifyReviewFeedback({ id: 'r1', session_id: 's1', requester_id: 'alice' }, 'bob');
 
     expect(db.query).toHaveBeenCalledTimes(1);
     expect((db.query as jest.Mock).mock.calls[0][1]).toEqual(expect.arrayContaining(['alice', 's1', 'review_feedback']));
   });
 
-  it('notifyReviewFeedback benachrichtigt NICHT bei Selbst-Review (requester === reviewer)', async () => {
-    await notifyReviewFeedback({ id: 'r1', session_id: 's1', requester_id: 'alice', reviewer_id: 'alice' });
+  it('notifyReviewFeedback benachrichtigt NICHT bei Selbst-Review (requester === author)', async () => {
+    await notifyReviewFeedback({ id: 'r1', session_id: 's1', requester_id: 'alice' }, 'alice');
 
     expect(db.query).not.toHaveBeenCalled();
   });

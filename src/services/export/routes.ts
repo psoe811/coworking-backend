@@ -63,7 +63,7 @@ exportRoutes.get('/sessions/:id/export', requireSessionMember, async (req: Reque
         [id],
       ),
       db.query(
-        'SELECT id, requester_id, reviewer_id, status, feedback, version_id, created_at FROM reviews WHERE session_id = $1 ORDER BY created_at ASC',
+        'SELECT id, requester_id, status, version_id, audience, created_at FROM reviews WHERE session_id = $1 ORDER BY created_at ASC',
         [id],
       ),
       db.query(
@@ -108,11 +108,11 @@ exportRoutes.get('/sessions/:id/export', requireSessionMember, async (req: Reque
 exportRoutes.get('/me/export', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const userId = req.user!.id;
-    const [sessions, comments, reviews, notifications, views, chat, tasks, savedStates] = await Promise.all([
+    const [sessions, comments, reviews, notifications, views, chat, tasks, savedStates, reviewFeedback, drafts] = await Promise.all([
       db.query('SELECT id, name, created_at FROM sessions WHERE created_by = $1 ORDER BY created_at ASC', [userId]),
       db.query('SELECT id, session_id, content, created_at FROM comments WHERE author_id = $1 ORDER BY created_at ASC', [userId]),
       db.query(
-        'SELECT id, session_id, status, feedback, created_at FROM reviews WHERE requester_id = $1 OR reviewer_id = $1 ORDER BY created_at ASC',
+        'SELECT id, session_id, status, version_id, audience, created_at FROM reviews WHERE requester_id = $1 ORDER BY created_at ASC',
         [userId],
       ),
       db.query('SELECT id, session_id, type, ref_id, read_at, created_at FROM notifications WHERE user_id = $1 ORDER BY created_at ASC', [userId]),
@@ -127,6 +127,13 @@ exportRoutes.get('/me/export', async (req: Request, res: Response, next: NextFun
         'SELECT id, session_id, version_number, name, scope, kind, created_at FROM history WHERE author_id = $1 ORDER BY created_at ASC',
         [userId],
       ),
+      // Eigene Review-Feedbacks (als Reviewer abgegeben).
+      db.query(
+        'SELECT id, review_id, feedback, verdict, created_at FROM review_feedback WHERE author_id = $1 ORDER BY created_at ASC',
+        [userId],
+      ),
+      // Eigene private Arbeitsmodelle (Entwürfe).
+      db.query('SELECT session_id, updated_at FROM session_drafts WHERE user_id = $1 ORDER BY updated_at ASC', [userId]),
     ]);
 
     res.json({
@@ -139,6 +146,8 @@ exportRoutes.get('/me/export', async (req: Request, res: Response, next: NextFun
       chat_messages: chat.rows,
       tasks: tasks.rows,
       saved_states: savedStates.rows,
+      review_feedback: reviewFeedback.rows,
+      drafts: drafts.rows,
       exported_at: new Date().toISOString(),
     });
   } catch (err) {

@@ -28,10 +28,10 @@ export const requireSessionMember: RequestHandler = async (req: Request, res: Re
 };
 
 // ── Abgestufte Rollen (Erweiterung über owner/member hinaus) ───────────────────
-// member   = vollwertiger Mitarbeiter (Modell editieren + Feedback)
-// reviewer = nur Feedback (Kommentare/Reviews), KEIN Modell-Edit
-// viewer   = nur lesen
-export type SessionRole = 'owner' | 'member' | 'reviewer' | 'viewer';
+// member      = vollwertiger Mitarbeiter (Modell editieren + kommentieren + Peer Review)
+// commentator = nur kommentieren + geteilten Stand mit Kommentaren sehen (KEIN Edit, KEINE Peer-Review)
+// spectator   = nur das Modell sehen (kein Text, keine Kommentare)
+export type SessionRole = 'owner' | 'member' | 'commentator' | 'spectator';
 
 // Rolle des Nutzers in der Session (oder null). Dev-Modus (kein AUTH_SERVICE_URL): 'owner' (volle Rechte).
 export async function getSessionRole(userId: string, sessionId: string): Promise<SessionRole | null> {
@@ -45,9 +45,15 @@ export async function getSessionRole(userId: string, sessionId: string): Promise
 
 // Rechte-Helfer = eine Quelle der Wahrheit für die Berechtigungsmatrix.
 export const canEditModel = (role: SessionRole | null): boolean => role === 'owner' || role === 'member';
-export const canGiveFeedback = (role: SessionRole | null): boolean =>
-  role === 'owner' || role === 'member' || role === 'reviewer';
-// Team-intern (interne Kommentare): nur das Team, NICHT reviewer/viewer.
+// Peer Review: NUR owner/member nehmen teil.
+export const canReview = (role: SessionRole | null): boolean => role === 'owner' || role === 'member';
+// Kommentieren (allgemeine Kommentare): owner/member/commentator.
+export const canComment = (role: SessionRole | null): boolean =>
+  role === 'owner' || role === 'member' || role === 'commentator';
+// Kommentare SEHEN: owner/member/commentator (spectator NICHT).
+export const canSeeComments = (role: SessionRole | null): boolean =>
+  role === 'owner' || role === 'member' || role === 'commentator';
+// Team-intern (interne Kommentare): nur das Team, NICHT commentator/spectator.
 export const canSeeInternal = (role: SessionRole | null): boolean =>
   role === 'owner' || role === 'member';
 
@@ -73,18 +79,26 @@ export function requireRole(...allowed: SessionRole[]): RequestHandler {
   };
 }
 
-// Bequeme Vorkonfigurationen für die zwei häufigen Fälle.
-export const requireModelEditor: RequestHandler = requireRole('owner', 'member');          // Modell ändern
-export const requireFeedback: RequestHandler = requireRole('owner', 'member', 'reviewer');  // Kommentar/Review
+// Bequeme Vorkonfigurationen für die häufigen Fälle.
+export const requireModelEditor: RequestHandler = requireRole('owner', 'member');                 // Modell ändern
+export const requireComment: RequestHandler = requireRole('owner', 'member', 'commentator');      // Kommentar schreiben
+export const requireReview: RequestHandler = requireRole('owner', 'member');                      // Peer Review
 
-// Wie requireFeedback, aber für Routen, deren Session-ID erst zur Laufzeit
-// aufgelöst wird (z. B. aus einem Kommentar/Review statt aus req.params.id) —
-// dort greift die params-basierte Middleware nicht. Antwortet bei fehlender
-// Berechtigung selbst mit 403 und liefert false; sonst true.
-// Aufruf: if (!(await ensureFeedbackRole(userId, sessionId, res))) return;
-export async function ensureFeedbackRole(userId: string, sessionId: string, res: Response): Promise<boolean> {
-  if (canGiveFeedback(await getSessionRole(userId, sessionId))) return true;
+// Wie requireComment/requireReview, aber für Routen, deren Session-ID erst zur Laufzeit
+// aufgelöst wird (z. B. aus einem Kommentar/Review statt aus req.params.id) — dort greift
+// die params-basierte Middleware nicht. Antworten bei fehlender Berechtigung selbst mit 403.
+
+// Kommentar-Aktion (owner/member/commentator).
+export async function ensureCommenter(userId: string, sessionId: string, res: Response): Promise<boolean> {
+  if (canComment(await getSessionRole(userId, sessionId))) return true;
   res.status(403).json({ error: { message: 'Keine Berechtigung (Rolle) für diese Aktion', status: 403 } });
+  return false;
+}
+
+// Peer-Review-Aktion (nur owner/member).
+export async function ensureReviewer(userId: string, sessionId: string, res: Response): Promise<boolean> {
+  if (canReview(await getSessionRole(userId, sessionId))) return true;
+  res.status(403).json({ error: { message: 'Nur owner/member dürfen an Peer Reviews teilnehmen', status: 403 } });
   return false;
 }
 

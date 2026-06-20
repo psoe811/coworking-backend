@@ -51,7 +51,7 @@ export interface AnonymizeResult {
   comments: number;
   comments_resolved: number;
   reviews_requester: number;
-  reviews_reviewer: number;
+  review_feedback: number;
   history: number;
   notifications_deleted: number;
   session_views_deleted: number;
@@ -61,6 +61,7 @@ export interface AnonymizeResult {
   chat_messages: number;
   session_tasks_created: number;
   session_tasks_assigned: number;
+  drafts_deleted: number;
 }
 
 export async function anonymizeUser(userId: string, placeholder: string = ANON_PLACEHOLDER): Promise<AnonymizeResult> {
@@ -76,7 +77,10 @@ export async function anonymizeUser(userId: string, placeholder: string = ANON_P
     const comments          = await client.query(`UPDATE comments SET author_id = $2 WHERE author_id = $1`, [userId, placeholder]);
     const commentsResolved  = await client.query(`UPDATE comments SET resolved_by = $2 WHERE resolved_by = $1`, [userId, placeholder]);
     const reviewsRequester  = await client.query(`UPDATE reviews SET requester_id = $2 WHERE requester_id = $1`, [userId, placeholder]);
-    const reviewsReviewer   = await client.query(`UPDATE reviews SET reviewer_id = $2 WHERE reviewer_id = $1`, [userId, placeholder]);
+    // Peer-Review-Umbau: Reviewer stehen in review_feedback (Feedback bleibt, Autor anonymisiert);
+    // gezielte Zuweisungen (review_assignees) des Nutzers entfernen.
+    const reviewFeedback    = await client.query(`UPDATE review_feedback SET author_id = $2 WHERE author_id = $1`, [userId, placeholder]);
+    await client.query(`DELETE FROM review_assignees WHERE user_id = $1`, [userId]);
     const history           = await client.query(`UPDATE history SET author_id = $2 WHERE author_id = $1`, [userId, placeholder]);
     const notifications     = await client.query(`DELETE FROM notifications WHERE user_id = $1`, [userId]);
     const sessionViews      = await client.query(`DELETE FROM session_views WHERE user_id = $1`, [userId]);
@@ -89,6 +93,8 @@ export async function anonymizeUser(userId: string, placeholder: string = ANON_P
     // H7 — Aufgaben: Ersteller und Zugewiesenen anonymisieren (Aufgaben bleiben erhalten).
     const tasksCreated      = await client.query(`UPDATE session_tasks SET created_by = $2 WHERE created_by = $1`, [userId, placeholder]);
     const tasksAssigned     = await client.query(`UPDATE session_tasks SET assignee_user_id = $2 WHERE assignee_user_id = $1`, [userId, placeholder]);
+    // Privates Arbeitsmodell: eigene Entwürfe löschen (private Arbeitskopie).
+    const draftsDeleted     = await client.query(`DELETE FROM session_drafts WHERE user_id = $1`, [userId]);
 
     await client.query('COMMIT');
 
@@ -97,7 +103,7 @@ export async function anonymizeUser(userId: string, placeholder: string = ANON_P
       comments:                comments.rowCount ?? 0,
       comments_resolved:       commentsResolved.rowCount ?? 0,
       reviews_requester:       reviewsRequester.rowCount ?? 0,
-      reviews_reviewer:        reviewsReviewer.rowCount ?? 0,
+      review_feedback:         reviewFeedback.rowCount ?? 0,
       history:                 history.rowCount ?? 0,
       notifications_deleted:   notifications.rowCount ?? 0,
       session_views_deleted:   sessionViews.rowCount ?? 0,
@@ -107,6 +113,7 @@ export async function anonymizeUser(userId: string, placeholder: string = ANON_P
       chat_messages:           chatMessages.rowCount ?? 0,
       session_tasks_created:   tasksCreated.rowCount ?? 0,
       session_tasks_assigned:  tasksAssigned.rowCount ?? 0,
+      drafts_deleted:          draftsDeleted.rowCount ?? 0,
     };
     logger.info({ userId, result }, '[M21] DSGVO-Anonymisierung abgeschlossen');
     return result;

@@ -152,7 +152,7 @@ describe('M8 — Kommentar-Service (REST)', () => {
 
     // Globaler Schalter: reviewer sieht bei ausgeblendeten Kommentaren NICHTS.
     it('reviewer + ausgeblendet → leeres Array (keine Kommentar-Abfrage)', async () => {
-      (getSessionRole as jest.Mock).mockResolvedValueOnce('reviewer');
+      (getSessionRole as jest.Mock).mockResolvedValueOnce('commentator');
       (db.query as jest.Mock).mockResolvedValueOnce({ rows: [{ comments_hidden_for_reviewers: true }] }); // Session-Flag
       const res = await request(app).get('/api/sessions/session-uuid-456/comments');
       expect(res.status).toBe(200);
@@ -161,7 +161,7 @@ describe('M8 — Kommentar-Service (REST)', () => {
 
     // reviewer + NICHT ausgeblendet → sieht die Kommentare ganz normal.
     it('reviewer + nicht ausgeblendet → Kommentare sichtbar', async () => {
-      (getSessionRole as jest.Mock).mockResolvedValueOnce('reviewer');
+      (getSessionRole as jest.Mock).mockResolvedValueOnce('commentator');
       (db.query as jest.Mock)
         .mockResolvedValueOnce({ rows: [{ comments_hidden_for_reviewers: false }] }) // Flag
         .mockResolvedValueOnce({ rows: [FAKE_COMMENT] });                              // comments
