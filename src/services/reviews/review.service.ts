@@ -61,6 +61,40 @@ export async function isAssignee(reviewId: string, userId: string): Promise<bool
     return rows.length > 0;
 }
 
+// ── Batch-Lader (kein N+1) — für die Reviews-LISTE: alle Feedbacks/Assignees mehrerer Reviews
+//    in EINER Abfrage holen und nach review_id gruppieren. ───────────────────────────────────
+export interface FeedbackEntry { author_id: string; feedback: string; verdict: Verdict | null; created_at: unknown }
+
+export async function getFeedbackByReviewIds(reviewIds: string[]): Promise<Map<string, FeedbackEntry[]>> {
+    const map = new Map<string, FeedbackEntry[]>();
+    if (reviewIds.length === 0) return map;
+    const { rows } = await db.query(
+        'SELECT review_id, author_id, feedback, verdict, created_at FROM review_feedback WHERE review_id = ANY($1) ORDER BY created_at ASC',
+        [reviewIds],
+    );
+    for (const r of rows as Array<{ review_id: string } & FeedbackEntry>) {
+        const list = map.get(r.review_id) ?? [];
+        list.push({ author_id: r.author_id, feedback: r.feedback, verdict: r.verdict, created_at: r.created_at });
+        map.set(r.review_id, list);
+    }
+    return map;
+}
+
+export async function getAssigneesByReviewIds(reviewIds: string[]): Promise<Map<string, string[]>> {
+    const map = new Map<string, string[]>();
+    if (reviewIds.length === 0) return map;
+    const { rows } = await db.query(
+        'SELECT review_id, user_id FROM review_assignees WHERE review_id = ANY($1)',
+        [reviewIds],
+    );
+    for (const r of rows as Array<{ review_id: string; user_id: string }>) {
+        const list = map.get(r.review_id) ?? [];
+        list.push(r.user_id);
+        map.set(r.review_id, list);
+    }
+    return map;
+}
+
 // Status ableiten: offen (kein Feedback) → in_review (≥1) → abgeschlossen
 // (bei 'selected', wenn alle Assignees abgegeben haben; bei 'all' nur über closeReview).
 async function recomputeStatus(reviewId: string): Promise<void> {

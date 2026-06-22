@@ -5,6 +5,7 @@ import { db } from '../../config/db';
 import { redis } from '../../config/redis';
 import { logger } from '../../config/logger';
 import { getReviewCommentsBatch } from '../comments/comments.repository';
+import { getFeedbackByReviewIds, getAssigneesByReviewIds } from '../reviews/review.service';
 import { checkSessionOwner, requireSessionMember, getSessionRole } from '../../middleware/authorization';
 
 const INVITE_TTL_SECONDS = Number(process.env.INVITE_TTL_SECONDS ?? 7 * 24 * 3600); // 7 Tage
@@ -176,17 +177,26 @@ sessionRoutes.get('/:id/reviews', requireSessionMember, async (req: Request, res
   const { id } = req.params;
   try {
     const result = await db.query(
-      `SELECT id, session_id, requester_id, status, version_id, audience, created_at
-       FROM reviews
-       WHERE session_id = $1
-       ORDER BY created_at DESC`,
+      `SELECT r.id, r.session_id, r.requester_id, r.status, r.version_id, r.audience, r.created_at,
+              h.version_number
+       FROM reviews r
+       LEFT JOIN history h ON h.id = r.version_id
+       WHERE r.session_id = $1
+       ORDER BY r.created_at DESC`,
       [id]
     );
-    // R3: Kommentare aller Reviews in EINER Abfrage laden (kein N+1), über die gemeinsame Kommentar-Schicht (R1/R2/R5).
+    // Alles in EINER Abfrage je Relation laden (kein N+1): Kommentare, Feedbacks, Assignees.
     const reviewIds = result.rows.map((r: { id: string }) => r.id);
-    const commentsByReview = await getReviewCommentsBatch(reviewIds);
-    const reviews = result.rows.map((review: { id: string }) => ({
+    const [commentsByReview, feedbackByReview, assigneesByReview] = await Promise.all([
+      getReviewCommentsBatch(reviewIds),
+      getFeedbackByReviewIds(reviewIds),
+      getAssigneesByReviewIds(reviewIds),
+    ]);
+    const reviews = result.rows.map((review: { id: string; version_number: number | null }) => ({
       ...review,
+      version_number: review.version_number != null ? Number(review.version_number) : null,
+      assignees: assigneesByReview.get(review.id) ?? [],
+      feedback: feedbackByReview.get(review.id) ?? [],
       ...commentsByReview.get(review.id),
     }));
     res.json(reviews);
