@@ -90,6 +90,22 @@ export interface ReviewAggregate {            // GET /api/reviews/:id
   open_comments: number;
   resolved_comments: number;
 }
+// GET /api/sessions/:id/reviews — Liste. Wie ReviewAggregate, aber OHNE den schweren version.content/model_json
+// (stattdessen nur version_number). Für den vollen eingefrorenen Stand das Einzel-Review GET /api/reviews/:id holen.
+export interface ReviewListItem {
+  id: string;
+  session_id: string;
+  requester_id: string;
+  status: ReviewStatus;
+  audience: ReviewAudience;
+  version_id: string;
+  version_number: number | null;
+  assignees: string[];
+  feedback: ReviewFeedback[];
+  comments: Comment[];
+  open_comments: number;
+  resolved_comments: number;
+}
 export interface CreateReviewBody { sessionId: string; versionId: string; audience?: ReviewAudience; assignees?: string[] }
 export interface AddFeedbackBody { feedback: string; verdict?: Verdict }
 
@@ -149,7 +165,8 @@ export type WSEvent =
 //             PATCH /api/sessions/:id/changes/:cid/why { kind, refId }
 // Reviews:    POST /api/reviews (CreateReviewBody) → 201 ReviewAggregate
 //             POST /api/reviews/:id/feedback (AddFeedbackBody) → ReviewAggregate
-//             POST /api/reviews/:id/close · GET /api/reviews/:id · GET /api/sessions/:id/reviews
+//             POST /api/reviews/:id/close · GET /api/reviews/:id → ReviewAggregate
+//             GET /api/sessions/:id/reviews → ReviewListItem[]  (mit feedback/assignees/version_number, ohne version.content)
 // Comments:   POST /api/sessions/:id/comments (CreateCommentBody) · GET …/comments (spectator → 403)
 //             PATCH /api/comments/:id/resolve|reopen · DELETE /api/comments/:id
 // Drafts:     GET/PUT/DELETE /api/sessions/:id/draft · POST /api/sessions/:id/draft/publish (PublishDraftBody) → PublishDraftResult
