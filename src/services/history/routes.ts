@@ -164,11 +164,21 @@ historyRoutes.post('/sessions/:id/history', requireSessionMember, async (req: Re
             return;
         }
 
-        // Modell (M11) aus dem live geladenen Doc mitsichern → ein Stand = Text + Diagramm.
-        // Das FE schickt weiterhin nur `content`; das Modell holt der Server selbst.
-        const liveDoc = yjsDocs?.get?.(sessionId);
+        // Modell (M11): bevorzugt aus dem Request-Body (z. B. ein EIGENER Entwurf/Tab),
+        // sonst aus dem geteilten Live-Doc. So lässt sich auch ein privater Entwurfs-Stand
+        // sichern und reviewen, nicht nur der geteilte Stand.
         const opts: Parameters<typeof createVersion>[3] = { name, scope, kind: 'manual' };
-        if (liveDoc) opts.modelJson = modelOf(liveDoc);
+        const bodyModel = req.body.model_json;
+        if (bodyModel !== undefined && bodyModel !== null) {
+            if (typeof bodyModel !== 'object' || !Array.isArray(bodyModel.nodes) || !Array.isArray(bodyModel.edges)) {
+                res.status(400).json({ error: { message: 'model_json muss { nodes: [], edges: [] } sein', status: 400 } });
+                return;
+            }
+            opts.modelJson = bodyModel;
+        } else {
+            const liveDoc = yjsDocs?.get?.(sessionId);
+            if (liveDoc) opts.modelJson = modelOf(liveDoc);
+        }
 
         const version = await createVersion(sessionId, content, req.user!.id, opts);
         res.status(201).json(version);
