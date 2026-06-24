@@ -1,115 +1,282 @@
-// Kommentar-Service: ermöglicht Kommentare direkt an Dokument-Stellen.
+// Kommentar-Service: Kommentare an Dokument-Stellen, Threads (Antworten) und Auflösen ("erledigt").
 // Kommentare sind einer Session zugeordnet und werden dauerhaft in PostgreSQL gespeichert.
 // Routen werden in app.ts unter /api eingebunden.
 import { Request, Response, Router } from 'express';
 import { db } from '../../config/db';
+import { logger } from '../../config/logger';
 import { broadcastToSession } from '../websocket/controller';
+import { notifyCommentReply, notifyMentions, notifyNewComment } from '../notifications/notification.service';
+import { COMMENT_COLS } from './comments.repository';
+import { UUID_REGEX } from '../../utils/validation';
+import { requireSessionMember, requireComment, canSeeInternal, canSeeComments, getSessionRole, ensureCommenter } from '../../middleware/authorization';
 
 export const commentRoutes = Router();
 
 
 /**
  * @route   POST /api/sessions/:id/comments
- * @desc    Neuen Kommentar an einer Dokumemt-Stelle anlegen
- *          Nach erfolgreichem Speichern wird der Kommentar über Redis Pub/Sub
- *          an alle WebSocket-Clients der Session gesendet
+ * @desc    Kommentar anlegen — optional als Antwort (parent_id) auf einen Wurzelkommentar (Thread) oder Review
  * @param   {string} id - Session-ID (URL-Parameter)
  * @body    {string} content - Inhalt des Kommentars
  * @body    {object} [position] - Position im Dokument { line, character }
+ * @body    {string} [parent_id] - UUID eines Wurzelkommentars derselben Session → Antwort
+ * @body    {string} [review_id] - UUID eines Reviews
  * @returns {201} Neu angelegter Kommentar
+ * @returns {400} content/position/parent_id/review_id ungültig
+ * @returns {404} Session nicht gefunden (FK-Violation)
  * @returns {500} Datenbankfehler
- * @todo    M12: 'dev-user'-Fallback durch echte Auth-Middleware ersetzen
  */
-commentRoutes.post('/sessions/:id/comments', async (req: Request, res: Response) => {
+commentRoutes.post('/sessions/:id/comments', requireComment, async (req: Request, res: Response) => {
     const { id } = req.params;
-    const { content, position } = req.body;
-    const author_id = req.user?.id ?? 'dev-user';
+    const { content, position, parent_id, review_id } = req.body;
+    const author_id = req.user!.id;
 
-    if (!content || content.trim().length === 0) {
-        res.status(400).json({ error: 'content ist ein Pflichtfeld' });
+    if (!content || typeof content !== 'string' || content.trim().length === 0) {
+        res.status(400).json({ error: { message: 'content ist ein Pflichtfeld', status: 400 } });
         return;
     }
 
+    // position ist optional — wenn angegeben muss es { line: number, character: number } sein (≥ 0)
+    if (position !== undefined && position !== null) {
+        if (
+            typeof position !== 'object' ||
+            !Number.isInteger(position.line) ||
+            !Number.isInteger(position.character) ||
+            position.line < 0 ||
+            position.character < 0
+        ) {
+            res.status(400).json({ error: { message: 'position muss { line: number, character: number } mit ganzen Zahlen ≥ 0 sein', status: 400 } });
+            return;
+        }
+    }
+
+    // parent_id ist optional — wenn angegeben muss es eine gültige UUID sein.
+    if (parent_id !== undefined && parent_id !== null && (typeof parent_id !== 'string' || !UUID_REGEX.test(parent_id))) {
+        res.status(400).json({ error: { message: 'parent_id muss eine gültige UUID sein', status: 400 } });
+        return;
+    }
+
+    // review_id validieren:
+    if (review_id) {
+        if (typeof review_id !== 'string' || !UUID_REGEX.test(review_id)) {
+            res.status(400).json({ error: { message: 'review_id muss eine gültige UUID sein', status: 400 } });
+            return;
+        }
+        const r = await db.query(
+            'SELECT session_id FROM reviews WHERE id = $1',
+            [review_id]
+        );
+        if (r.rows.length === 0 || r.rows[0].session_id !== id) {
+            res.status(400).json({ error: { message: 'review_id ungültig oder gehört zu einer anderen Session', status: 400 } });
+            return;
+        }
+    }
+
     try {
+        // Antwort: Wurzelkommentar muss existieren, zur selben Session gehören und selbst Wurzel sein (eine Ebene).
+        if (parent_id) {
+            const parent = await db.query(
+                `SELECT session_id, parent_id FROM comments WHERE id = $1`, [parent_id]
+            );
+            if (parent.rows.length === 0) {
+                res.status(400).json({ error: { message: 'parent_id verweist auf keinen existierenden Kommentar', status: 400 } });
+                return;
+            }
+            if (parent.rows[0].session_id !== id) {
+                res.status(400).json({ error: { message: 'parent_id gehört zu einer anderen Session', status: 400 } });
+                return;
+            }
+            if (parent.rows[0].parent_id !== null) {
+                res.status(400).json({ error: { message: 'Antworten sind nur auf Wurzelkommentare erlaubt (eine Ebene)', status: 400 } });
+                return;
+            }
+        }
+
         const result = await db.query(
-            `INSERT INTO comments (session_id, author_id, content, position)
-            VALUES ($1, $2, $3, $4)
-            RETURNING id, session_id, author_id, content, position, created_at`,
-            [id, author_id, content, position ?? null]
+            `INSERT INTO comments (session_id, author_id, content, position, parent_id, review_id)
+            VALUES ($1, $2, $3, $4, $5, $6)
+            RETURNING ${COMMENT_COLS}`,
+            [id, author_id, content, position ?? null, parent_id ?? null, review_id ?? null]
         );
 
         const newComment = result.rows[0];
-        broadcastToSession(id, { type: 'new_comment', payload: newComment });
+        // Erstellung (Wurzel oder Antwort) → EIN Event; das FE unterscheidet über payload.parent_id.
+        broadcastToSession(id, { type: 'comment.created', payload: newComment });
+        // M17: dauerhafte Benachrichtigung (best-effort, blockiert die Antwort nicht).
+        if (newComment.parent_id) void notifyCommentReply(newComment);
+        else void notifyNewComment(newComment);
+        // M18: @-Erwähnungen im Inhalt benachrichtigen.
+        void notifyMentions(newComment);
         res.status(201).json(newComment);
-    } catch(err) {
-        console.error('POST Fehler:', err);
-        res.status(500).json({ error: 'Kommentar konnte nicht gespeichert werden' });
+    } catch (err) {
+        // PostgreSQL FK-Violation (23503): Session existiert nicht
+        if (typeof err === 'object' && err !== null && 'code' in err && (err as { code: string }).code === '23503') {
+            res.status(404).json({ error: { message: 'Session nicht gefunden', status: 404 } });
+            return;
+        }
+        logger.error({ err, sessionId: id }, '[Comments] Fehler beim Erstellen');
+        res.status(500).json({ error: { message: 'Kommentar konnte nicht gespeichert werden', status: 500 } });
     }
 });
 
 
 /**
  * @route   GET /api/sessions/:id/comments
- * @desc    Alle Kommentare einer Session abbrufen, sortiert nach Erstellungszeitpunkt
+ * @desc    Alle Kommentare einer Session (flach, mit parent_id zum Gruppieren im Client)
  * @param   {string} id - Session-ID (URL-Parameter)
+ * @query   {string} [resolved] - "false" → nur offene (nicht aufgelöste) Kommentare
  * @returns {200} Array aller Kommentare der Session (leer wenn keine vorhanden)
  * @returns {500} Datenbankfehler
  */
-commentRoutes.get('/sessions/:id/comments', async (req: Request, res: Response) => {
+commentRoutes.get('/sessions/:id/comments', requireSessionMember, async (req: Request, res: Response) => {
     const { id } = req.params;
+    const onlyOpen = req.query.resolved === 'false';
 
     try {
+        const role = await getSessionRole(req.user!.id, id);
+        // spectator sieht keine Kommentare (nur das Modell).
+        if (!canSeeComments(role)) {
+            res.status(403).json({ error: { message: 'Diese Rolle darf keine Kommentare sehen', status: 403 } });
+            return;
+        }
+        // Globaler Schalter: hat das Team die Kommentare ausgeblendet, sehen commentator keine.
+        // owner/member (das Team) sehen immer alles. Dev-Modus: jeder gilt als 'owner'.
+        if (!canSeeInternal(role)) {
+            const s = await db.query('SELECT comments_hidden_for_reviewers FROM sessions WHERE id = $1', [id]);
+            if (s.rows[0]?.comments_hidden_for_reviewers) {
+                res.json([]);
+                return;
+            }
+        }
         const result = await db.query(
-            `SELECT id, session_id, author_id, content, position, created_at
-             FROM comments WHERE session_id = $1 ORDER BY created_at ASC`, [id]
+            `SELECT ${COMMENT_COLS}
+             FROM comments
+             WHERE session_id = $1 ${onlyOpen ? 'AND resolved_at IS NULL' : ''}
+             ORDER BY created_at ASC`,
+            [id]
         );
         res.json(result.rows);
     } catch (err) {
-        res.status(500).json({ error: 'Kommentare konnten nicht abgerufen werden'});
+        logger.error({ err, sessionId: id }, '[Comments] Fehler beim Abrufen');
+        res.status(500).json({ error: { message: 'Kommentare konnten nicht abgerufen werden', status: 500 } });
     }
 });
 
+
+/**
+ * @route   PATCH /api/comments/:id/resolve
+ * @desc    Kommentar als erledigt markieren (idempotent). Jeder Session-Teilnehmer darf auflösen.
+ * @param   {string} id - Kommentar-ID (URL-Parameter)
+ * @returns {200} Aktualisierter Kommentar
+ * @returns {404} Kommentar nicht gefunden
+ * @returns {500} Datenbankfehler
+ */
+commentRoutes.patch('/comments/:id/resolve', async (req: Request, res: Response) => {
+    const { id } = req.params;
+    const userId = req.user!.id;
+
+    try {
+        const existing = await db.query(`SELECT ${COMMENT_COLS} FROM comments WHERE id = $1`, [id]);
+        if (existing.rows.length === 0) {
+            res.status(404).json({ error: { message: 'Kommentar nicht gefunden', status: 404 } });
+            return;
+        }
+        if (!(await ensureCommenter(userId, existing.rows[0].session_id, res))) return;
+        // Schon aufgelöst → idempotent: aktuellen Stand zurückgeben, kein erneuter Broadcast.
+        if (existing.rows[0].resolved_at !== null) {
+            res.json(existing.rows[0]);
+            return;
+        }
+
+        const result = await db.query(
+            `UPDATE comments SET resolved_at = NOW(), resolved_by = $2 WHERE id = $1 RETURNING ${COMMENT_COLS}`,
+            [id, userId]
+        );
+        const updated = result.rows[0];
+        broadcastToSession(updated.session_id, { type: 'comment.updated', payload: updated }); // resolved
+        res.json(updated);
+    } catch (err) {
+        logger.error({ err, commentId: id }, '[Comments] Fehler beim Auflösen');
+        res.status(500).json({ error: { message: 'Kommentar konnte nicht aufgelöst werden', status: 500 } });
+    }
+});
+
+
+/**
+ * @route   PATCH /api/comments/:id/reopen
+ * @desc    Aufgelösten Kommentar wieder öffnen (idempotent)
+ * @param   {string} id - Kommentar-ID (URL-Parameter)
+ * @returns {200} Aktualisierter Kommentar
+ * @returns {404} Kommentar nicht gefunden
+ * @returns {500} Datenbankfehler
+ */
+commentRoutes.patch('/comments/:id/reopen', async (req: Request, res: Response) => {
+    const { id } = req.params;
+    const userId = req.user!.id;
+
+    try {
+        const existing = await db.query(`SELECT ${COMMENT_COLS} FROM comments WHERE id = $1`, [id]);
+        if (existing.rows.length === 0) {
+            res.status(404).json({ error: { message: 'Kommentar nicht gefunden', status: 404 } });
+            return;
+        }
+        if (!(await ensureCommenter(userId, existing.rows[0].session_id, res))) return;
+        // Schon offen → idempotent.
+        if (existing.rows[0].resolved_at === null) {
+            res.json(existing.rows[0]);
+            return;
+        }
+
+        const result = await db.query(
+            `UPDATE comments SET resolved_at = NULL, resolved_by = NULL WHERE id = $1 RETURNING ${COMMENT_COLS}`,
+            [id]
+        );
+        const updated = result.rows[0];
+        broadcastToSession(updated.session_id, { type: 'comment.updated', payload: updated }); // reopened
+        res.json(updated);
+    } catch (err) {
+        logger.error({ err, commentId: id }, '[Comments] Fehler beim Wiederöffnen');
+        res.status(500).json({ error: { message: 'Kommentar konnte nicht wiedergeöffnet werden', status: 500 } });
+    }
+});
+
+
 /**
  * @route   DELETE /api/comments/:id
- * @desc    Einzelnen Kommentar löschen. Nur der Autor des Kommentars darf ihn löschen
+ * @desc    Einzelnen Kommentar löschen. Nur der Autor des Kommentars darf ihn löschen.
+ * ON DELETE CASCADE entfernt auch dessen Antworten.
  * @param   {string} id - Kommentar-ID (URL-Parameter)
  * @returns {204} Erfolgreich gelöscht, kein Inhalt
  * @returns {403} Anfragender User ist nicht der Autor
  * @returns {404} Kommentar nicht gefunden
  * @returns {500} Datenbankfehler
- * @todo    M12: 'dev-user'-Fallback durch echte Auth-Middleware ersetzen
  */
 commentRoutes.delete('/comments/:id', async (req: Request, res: Response) => {
-    const {  id } = req.params; // Kommentar-ID aus URL extrahieren
-
-    // Aktuell eingeloggten User ermitteln
-    // Fallback 'dev-user' -> TODO M12 (Auth)
-    const author_id = req.user?.id ?? 'dev-user';
+    const { id } = req.params;
+    const author_id = req.user!.id;
 
     try {
-
-        // Schritt 1: Prüfen, ob Kommentar existiert
+        // Schritt 1: Prüfen, ob Kommentar existiert (session_id für den Broadcast mitladen)
         const existing = await db.query(
-            `SELECT author_id FROM comments WHERE id = $1`, [id]
+            `SELECT author_id, session_id FROM comments WHERE id = $1`, [id]
         );
-        // Kommentar nicht gefunden (404)
         if (existing.rows.length === 0) {
-            res.status(404).json({ error: 'Kommentar nicht gefunden'});
+            res.status(404).json({ error: { message: 'Kommentar nicht gefunden', status: 404 } });
             return;
         }
 
         // Schritt 2: Prüfen, ob anfragender User Autor des Kommentars ist
-        // Fremde Kommentare dürfen nicht gelöscht werden (403)
         if (existing.rows[0].author_id !== author_id) {
-            res.status(403).json({ error:'Keine Berechtigung zum Löschen des Kommentars'});
+            res.status(403).json({ error: { message: 'Keine Berechtigung zum Löschen des Kommentars', status: 403 } });
             return;
         }
 
-        // Schritt 3: Wenn Kommentar existiert und User Autor des Kommentars ist -> Kommentar löschen
+        // Schritt 3: Kommentar löschen und alle Clients der Session benachrichtigen
         await db.query(`DELETE FROM comments WHERE id = $1`, [id]);
-        
-        res.status(204).send(); // Erfolgreich gelöscht (204), kein Inhalt zurück
+        broadcastToSession(existing.rows[0].session_id, { type: 'comment.deleted', payload: { id } });
+        res.status(204).send();
     } catch (err) {
-        res.status(500).json({ error: 'Kommentar konnte nicht gelöscht werden'});
+        logger.error({ err, commentId: id }, '[Comments] Fehler beim Löschen');
+        res.status(500).json({ error: { message: 'Kommentar konnte nicht gelöscht werden', status: 500 } });
     }
 });

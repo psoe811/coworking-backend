@@ -1,17 +1,109 @@
 import { Server } from 'http';
-import { WebSocketServer } from 'ws';
-import { setupWSConnection, setPersistence } from 'y-websocket/bin/utils';
-import { redis } from '../../config/redis';
+import { WebSocket, WebSocketServer } from 'ws';
+import { setupWSConnection, setPersistence, docs as yjsDocs } from 'y-websocket/bin/utils';
+import { redis, subscriber } from '../../config/redis';
 import { db } from '../../config/db';
 import { validateToken } from '../../middleware/auth';
+import { checkSessionMembership, getSessionRole, SessionRole } from '../../middleware/authorization';
+import { setupReadonlyConnection } from './readonly';
+import { logger } from '../../config/logger';
 import * as Y from 'yjs';
-import { createVersion } from '../history/history.service';
+import { upsertAutoVersion } from '../history/history.service';
+import { onTextChange, onAwareness, resetSession, User } from '../collaboration/changeTracker';
+import { onModelChange, seedModel, resetModelSession, modelOf } from '../collaboration/modelTracker';
+import { elements as modelElements, edges as modelEdges } from '../collaboration/model.types';
+import { recordParticipants } from '../participants/participants.service';
+import { appendChangeLog } from '../changelog/changelog.service';
+import { notifyConflict } from '../notifications/notification.service';
+import { UUID_REGEX } from '../../utils/validation';
 
-const sessionConnections = new Map<string, Set<any>>();
+const sessionConnections = new Map<string, Set<WebSocket>>();
+// Verbindung (Yjs-Transaktions-origin) → userId, damit die Awareness den Auslöser einer Änderung kennt.
+const connUsers = new Map<unknown, string>();
+
+// A2 — Drosselung der Konflikt-Benachrichtigungen pro (Session,Opfer).
+const CONFLICT_NOTIFY_THROTTLE_MS = Number(process.env.CONFLICT_NOTIFY_MS ?? 30_000);
+const conflictNotifyAt = new Map<string, number>();
+
+// A1 — lokale Präsenz: ist dieser Nutzer aktuell mit der Session verbunden? (für die „aktiv"-Filterung)
+function isUserActive(sessionId: string, userId: string): boolean {
+  const conns = sessionConnections.get(sessionId);
+  if (!conns) return false;
+  for (const c of conns) if (connUsers.get(c) === userId) return true;
+  return false;
+}
+
+// A2 — Konflikt dauerhaft an das Opfer melden (gedrosselt, defensiv).
+function notifyConflictThrottled(sessionId: string, victimUserId: string | undefined): void {
+  if (!victimUserId) return;
+  const key = `${sessionId}:${victimUserId}`;
+  const last = conflictNotifyAt.get(key) ?? 0;
+  if (Date.now() - last < CONFLICT_NOTIFY_THROTTLE_MS) return;
+  conflictNotifyAt.set(key, Date.now());
+  void notifyConflict(victimUserId, sessionId);
+}
+
+// Autor-Auflösung für Schicht 2: Yjs-ClientID → echter Nutzer (aus der Awareness), sonst die ClientID als Fallback.
+function authorOf(ydoc: Y.Doc, yjsClientId: number): User {
+  const aw = (ydoc as unknown as { awareness?: { getStates?: () => Map<number, { user?: { id?: string; name?: string } }> } }).awareness;
+  const user = aw?.getStates?.().get(yjsClientId)?.user;
+  return user?.id ? { userId: String(user.id), name: user.name } : { userId: String(yjsClientId) };
+}
 const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+let wss: WebSocketServer | null = null;
 
 const DEBOUNCE_MS = 5000;
 const REDIS_SNAPSHOT_TTL = 60 * 60 * 24; // 24 Stunden
+
+// Präsenzverwaltung (M22): TTL in Sekunden, Heartbeat-Intervall in Millisekunden.
+// Invariante: HEARTBEAT_INTERVAL < (PRESENCE_TTL * 1000) / 2
+const PRESENCE_TTL = 30;
+const HEARTBEAT_INTERVAL = 10_000;
+
+// N3 — WebSocket-Abuse-Schutz (env-konfigurierbar): Verbindungslimit pro Nutzer + max. Frame-Größe.
+const WS_MAX_CONN_PER_USER = Number(process.env.WS_MAX_CONN_PER_USER ?? 20);
+const WS_MAX_PAYLOAD = Number(process.env.WS_MAX_PAYLOAD ?? 5 * 1024 * 1024); // 5 MB
+const userConnections = new Map<string, number>();
+
+// N6 — Save-Listener-Tracking ohne Monkey-Patch am Y.Doc (GC-freundlich via WeakSet).
+const docsWithSaveListener = new WeakSet<Y.Doc>();
+
+// ── Horizontale Skalierung: Redis Pub/Sub ────────────────
+// Einmaliger Handler: leitet eingehende Pub/Sub-Nachrichten an lokale WebSocket-Clients weiter.
+// Jede Server-Instanz empfängt so Broadcasts anderer Instanzen für ihre lokalen Clients.
+subscriber.on('message', (channel: string, message: string) => {
+  const match = channel.match(/^session:(.+):events$/);
+  if (!match) return;
+  const sessionId = match[1];
+  const connections = sessionConnections.get(sessionId);
+  if (!connections) return;
+  connections.forEach((ws) => {
+    if (ws.readyState === ws.OPEN) ws.send(message);
+  });
+});
+
+// ── Snapshot-Persistenz (eine Quelle) ───────────────────
+// Kodiert den Yjs-Stand und schreibt ihn nach Redis (Cache) + PostgreSQL (dauerhaft).
+// UPSERT, damit auch eine erstmals genutzte Session (noch kein documents-Eintrag)
+// korrekt gespeichert wird (reines UPDATE träfe 0 Zeilen).
+// bumpVersion=true erhöht documents.version — nur für den finalen writeState-Snapshot
+// beim Trennen der letzten Verbindung; laufende Saves (Debounce, Shutdown-Flush) lassen
+// die Version unverändert. Wirft bei Fehlern — der Aufrufer loggt kontextspezifisch.
+async function persistSnapshot(sessionId: string, ydoc: Y.Doc, bumpVersion = false): Promise<void> {
+  const snapshot = Buffer.from(Y.encodeStateAsUpdate(ydoc));
+  await Promise.all([
+    redis.set(`session:${sessionId}:snapshot`, snapshot, 'EX', REDIS_SNAPSHOT_TTL),
+    db.query(
+      `INSERT INTO documents (session_id, content_snapshot, version, updated_at)
+       VALUES ($1, $2, 1, NOW())
+       ON CONFLICT (session_id) DO UPDATE
+         SET content_snapshot = EXCLUDED.content_snapshot,
+             version          = ${bumpVersion ? 'documents.version + 1' : 'documents.version'},
+             updated_at       = NOW()`,
+      [sessionId, snapshot]
+    ),
+  ]);
+}
 
 // ── M6 — Persistenz einrichten ──────────────────────────
 setPersistence({
@@ -23,7 +115,7 @@ setPersistence({
       const cached = await redis.getBuffer(`session:${sessionId}:snapshot`);
       if (cached) {
         Y.applyUpdate(ydoc, cached);
-        console.log(`[M6] Snapshot aus Redis geladen: ${sessionId} ✅`);
+        logger.info({ sessionId }, '[M6] Snapshot aus Redis geladen');
       } else {
         // Fallback: PostgreSQL (z.B. nach Server-Neustart wenn Redis leer ist)
         const result = await db.query(
@@ -35,37 +127,83 @@ setPersistence({
           Y.applyUpdate(ydoc, snapshot);
           // Für den nächsten Reconnect in Redis cachen
           await redis.set(`session:${sessionId}:snapshot`, snapshot, 'EX', REDIS_SNAPSHOT_TTL);
-          console.log(`[M6] Snapshot aus PostgreSQL geladen + in Redis gecacht: ${sessionId} ✅`);
+          logger.info({ sessionId }, '[M6] Snapshot aus PostgreSQL geladen + gecacht');
         } else {
-          console.log(`[M6] Kein Snapshot: ${sessionId} → neues Dokument`);
+          logger.info({ sessionId }, '[M6] Kein Snapshot — neues Dokument');
         }
       }
     } catch (err) {
-      console.error(`[M6] Laden Fehler:`, err);
+      logger.error({ err, sessionId }, '[M6] Laden Fehler');
     }
 
     // Debounce: erst 5s (DEBOUNCE_MS) nach der letzten Änderung speichern.
     // Solange jemand tippt, wird der Timer zurückgesetzt → 1 Write statt 1 pro Tastendruck.
+    // PERF: Guard — verhindert mehrfache Listener falls bindState für dieselbe ydoc-Instanz
+    // mehrfach aufgerufen wird (z.B. bei parallelen Verbindungen).
+    if (docsWithSaveListener.has(ydoc)) return;
+    docsWithSaveListener.add(ydoc);
+
+    // Change/Conflict-Awareness (Schicht 2) — Regel B+C über den Text-Delta, Regel A über die Awareness.
+    // Vollständig defensiv: Awareness darf den Sync/Save niemals stören.
+    ydoc.getText('content').observe((event) => {
+      try {
+        const ctx = {
+          actorUserId: connUsers.get(event.transaction.origin) ?? null,
+          authorOf: (c: number) => authorOf(ydoc, c),
+          isActive: (uid: string) => isUserActive(sessionId, uid), // A1: nur aktive Opfer flaggen
+        };
+        for (const ev of onTextChange(sessionId, event, ctx)) {
+          broadcastToSession(sessionId, ev);
+          void appendChangeLog(sessionId, ev); // Punkt 3: persistenter, nachlesbarer Feed
+          if (ev.type === 'semantic_conflict') notifyConflictThrottled(sessionId, ev.payload.victim?.userId); // A2
+        }
+      } catch (err) {
+        logger.error({ err, sessionId }, '[Awareness] text-observe Fehler (ignoriert)');
+      }
+    });
+    // Schicht 2 fürs MODELL (M11): Erkennung über Snapshot-Diff des Plain-Modells
+    // (liefert how.before + edgeId verlässlich). Vollständig defensiv (stört Sync/Save nie).
+    const handleModel = (origin: unknown): void => {
+      try {
+        const ctx = { actorUserId: connUsers.get(origin) ?? null, isActive: (uid: string) => isUserActive(sessionId, uid) };
+        for (const ev of onModelChange(sessionId, ctx, modelOf(ydoc))) {
+          broadcastToSession(sessionId, ev);
+          void appendChangeLog(sessionId, ev);
+          if (ev.type === 'semantic_conflict') notifyConflictThrottled(sessionId, ev.payload.victim?.userId);
+        }
+      } catch (err) {
+        logger.error({ err, sessionId }, '[Awareness] model-observe Fehler (ignoriert)');
+      }
+    };
+    // Basis-Stand setzen, damit bereits geladene Knoten/Kanten nicht als „neu" gemeldet werden.
+    seedModel(sessionId, modelOf(ydoc));
+    modelElements(ydoc).observeDeep((_events, txn) => handleModel(txn.origin));
+    modelEdges(ydoc).observe((_event, txn) => handleModel(txn.origin));
+
+    const awareness = (ydoc as unknown as { awareness?: { on?: (e: string, cb: () => void) => void; getStates?: () => Map<number, unknown> } }).awareness;
+    if (awareness?.on && awareness.getStates) {
+      awareness.on('update', () => {
+        try {
+          const states = awareness.getStates!();
+          void recordParticipants(sessionId, states); // Punkt 2: ClientID→Nutzer dauerhaft festhalten
+          for (const ev of onAwareness(sessionId, states)) {
+            broadcastToSession(sessionId, ev);
+            void appendChangeLog(sessionId, ev); // Punkt 3
+          }
+        } catch { /* defensiv */ }
+      });
+    }
+
     ydoc.on('update', () => {
       const existing = saveTimers.get(sessionId);
       if (existing) clearTimeout(existing);
 
       const timer = setTimeout(async () => {
         try {
-          const snapshot = Buffer.from(Y.encodeStateAsUpdate(ydoc));
-          await Promise.all([
-            redis.set(`session:${sessionId}:snapshot`, snapshot, 'EX', REDIS_SNAPSHOT_TTL),
-            db.query(
-              `UPDATE documents
-               SET content_snapshot = $1,
-                   updated_at       = NOW()
-               WHERE session_id = $2`,
-              [snapshot, sessionId]
-            ),
-          ]);
-          console.log(`[M6] Debounce-Snapshot gespeichert: ${sessionId} ✅`);
+          await persistSnapshot(sessionId, ydoc);
+          logger.info({ sessionId }, '[M6] Debounce-Snapshot gespeichert');
         } catch (err) {
-          console.error(`[M6] Debounce-Snapshot Fehler:`, err);
+          logger.error({ err, sessionId }, '[M6] Debounce-Snapshot Fehler');
         } finally {
           saveTimers.delete(sessionId);
         }
@@ -78,38 +216,27 @@ setPersistence({
   // Letzter Snapshot wenn die letzte Verbindung einer Session getrennt wird
   writeState: async (sessionId: string, ydoc: Y.Doc) => {
     try {
-      const snapshot = Buffer.from(Y.encodeStateAsUpdate(ydoc));
-      await Promise.all([
-        redis.set(`session:${sessionId}:snapshot`, snapshot, 'EX', REDIS_SNAPSHOT_TTL),
-        db.query(
-          `INSERT INTO documents (session_id, content_snapshot, version, updated_at)
-           VALUES ($2, $1, 1, NOW())
-           ON CONFLICT (session_id) DO UPDATE
-             SET content_snapshot = $1,
-                 version          = documents.version + 1,
-                 updated_at       = NOW()`,
-          [snapshot, sessionId]
-        ),
-      ]);
-      console.log(`[M6] Finaler Snapshot gespeichert: ${sessionId} ✅`);
+      await persistSnapshot(sessionId, ydoc, true); // finaler Snapshot erhöht die Version
+      logger.info({ sessionId }, '[M6] Finaler Snapshot gespeichert');
     } catch (err) {
-      console.error(`[M6] Speichern Fehler:`, err);
+      logger.error({ err, sessionId }, '[M6] Speichern Fehler');
     }
 
-    // M7: Automatische Versionierung beim Disconnect des letzten Nutzers.
-    // 'system' als Autor, weil writeState server-seitig ausgelöst wird.
+    // M7: Geteilter Auto-Stand „letzter Session-Stand" beim Disconnect des letzten Nutzers.
+    // 'system' als Autor (server-seitig ausgelöst); genau EINER je Session (Upsert statt Anhäufen).
     try {
       const textContent = ydoc.getText('content').toString();
-      await createVersion(sessionId, textContent, 'system');
-      console.log(`[M7] Historien-Eintrag erstellt: ${sessionId} ✅`);
+      await upsertAutoVersion(sessionId, 'system', textContent, 'session', modelOf(ydoc));
+      logger.info({ sessionId }, '[M7] Geteilter Auto-Stand aktualisiert');
     } catch (err) {
-      console.error(`[M7] Historien-Eintrag Fehler:`, err);
+      logger.error({ err, sessionId }, '[M7] Auto-Stand Fehler');
     }
   },
 });
 
 export function setupWebSocketServer(server: Server): void {
-  const wss = new WebSocketServer({ noServer: true });
+  const localWss = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD });
+  wss = localWss;
 
   // ── M5 Fix — Validierung im upgrade Event ────────────
   server.on('upgrade', async (request, socket, head) => {
@@ -119,10 +246,9 @@ export function setupWebSocketServer(server: Server): void {
     }
 
     const sessionId = request.url.replace(/\/sync\/([^?]*).*/, '$1');
-    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-    if (!uuidRegex.test(sessionId)) {
-      console.log(`[WS] Ungültige Session-ID: ${sessionId} → abgelehnt!`);
+    if (!UUID_REGEX.test(sessionId)) {
+      logger.warn({ sessionId }, '[WS] Ungültige Session-ID — abgelehnt');
       socket.destroy();
       return;
     }
@@ -133,7 +259,7 @@ export function setupWebSocketServer(server: Server): void {
         [sessionId]
       );
       if (result.rows.length === 0) {
-        console.log(`[WS] Session nicht gefunden: ${sessionId} → abgelehnt!`);
+        logger.warn({ sessionId }, '[WS] Session nicht gefunden — abgelehnt');
         socket.destroy();
         return;
       }
@@ -158,60 +284,197 @@ export function setupWebSocketServer(server: Server): void {
       }
       (request as typeof request & { authUserId?: string; authUserName?: string }).authUserId = user.id;
       (request as typeof request & { authUserName?: string }).authUserName = user.name;
+
+      // N1: Mitgliedschaftsprüfung — nur Mitglieder dürfen die Session per WS öffnen.
+      // Zusätzlich die Rolle ermitteln (für das Schreib-Gating im connection-Handler).
+      try {
+        if (!await checkSessionMembership(user.id, sessionId)) {
+          logger.warn({ sessionId, userId: user.id }, '[WS] N1: Kein Mitglied — abgelehnt');
+          socket.destroy();
+          return;
+        }
+        (request as typeof request & { sessionRole?: SessionRole }).sessionRole =
+          (await getSessionRole(user.id, sessionId)) ?? undefined;
+      } catch {
+        socket.destroy();
+        return;
+      }
     }
 
     // Session-ID einmal extrahiert — für den connection-Handler weitergeben
     (request as typeof request & { sessionId?: string }).sessionId = sessionId;
 
-    wss.handleUpgrade(request, socket, head, (ws) => {
-      wss.emit('connection', ws, request);
+    localWss.handleUpgrade(request, socket, head, (ws) => {
+      localWss.emit('connection', ws, request);
     });
   });
 
-  wss.on('connection', (ws, request) => {
+  localWss.on('connection', (ws, request) => {
     const augmented = request as typeof request & { authUserId?: string; sessionId?: string };
     const sessionId = augmented.sessionId ?? 'unknown';
     const authRequest = request as typeof request & { authUserId?: string };
     const userId = authRequest.authUserId ?? 'dev-user';
 
-    console.log(`[WS] connect | session: ${sessionId} | user: ${userId}`);
+    // N3: Verbindungslimit pro Nutzer (Abuse-/DoS-Schutz). Bei Überschreitung wird die Verbindung geschlossen.
+    const openForUser = userConnections.get(userId) ?? 0;
+    if (openForUser >= WS_MAX_CONN_PER_USER) {
+      logger.warn({ sessionId, userId, open: openForUser }, '[WS] Verbindungslimit erreicht — abgelehnt');
+      ws.close(1008, 'connection limit reached');
+      return;
+    }
+    userConnections.set(userId, openForUser + 1);
+    connUsers.set(ws, userId); // für Schicht 2: Auslöser einer Änderung (tr.origin) auflösen
 
-    if (!sessionConnections.has(sessionId)) {
+    const connId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const presenceKey = `presence:${sessionId}:${userId}:${connId}`;
+
+    logger.info({ sessionId, userId, connId }, '[WS] connect');
+
+    const isFirstLocalConnection = !sessionConnections.has(sessionId);
+    if (isFirstLocalConnection) {
       sessionConnections.set(sessionId, new Set());
+      // Erste lokale Verbindung für diese Session: Pub/Sub-Kanal abonnieren
+      subscriber.subscribe(`session:${sessionId}:events`)
+        .catch((err) => logger.error({ err, sessionId }, '[Pub/Sub] Subscribe Fehler'));
     }
     sessionConnections.get(sessionId)?.add(ws);
 
-    redis.sadd(`session:${sessionId}:users`, userId)
-      .then(() => console.log(`[Redis] SADD session:${sessionId}:users ${userId} ✅`))
-      .catch((err) => console.error(`[Redis] SADD Fehler:`, err));
+    redis.set(presenceKey, '1', 'EX', PRESENCE_TTL)
+      .then(() => logger.info({ sessionId, userId, connId }, '[Presence] Key gesetzt'))
+      .catch((err) => logger.error({ err, sessionId }, '[Presence] Key Fehler'));
 
-    setupWSConnection(ws, request, { docName: sessionId, gc: true });
+    const heartbeat = setInterval(() => {
+      redis.set(presenceKey, '1', 'EX', PRESENCE_TTL)
+        .catch((err) => logger.error({ err, sessionId }, '[Presence] Heartbeat Fehler'));
+    }, HEARTBEAT_INTERVAL);
+
+    // N1 (Rollen): Editierrecht bestimmen und dem Client mitteilen (FE schaltet Editor read-only).
+    // Dev-Modus (kein AUTH_SERVICE_URL): immer volle Rechte.
+    const role = (request as typeof request & { sessionRole?: SessionRole }).sessionRole;
+    const canEdit = !process.env.AUTH_SERVICE_URL || role === 'owner' || role === 'member';
+    ws.send(JSON.stringify({ type: 'session.role', payload: { role: role ?? 'owner', can_edit: canEdit } }));
+
+    if (canEdit) {
+      setupWSConnection(ws, request, { docName: sessionId, gc: true });
+    } else {
+      // viewer/reviewer: lesen + Awareness ja, aber eingehende Yjs-Schreib-Updates werden verworfen.
+      setupReadonlyConnection(ws, request, sessionId);
+    }
 
     ws.on('close', () => {
-      // Laufenden Debounce-Timer canceln damit kein Write nach Disconnect passiert
-      const pendingTimer = saveTimers.get(sessionId);
-      if (pendingTimer) {
-        clearTimeout(pendingTimer);
-        saveTimers.delete(sessionId);
-      }
+      // Persönlicher Auto-Stand „mein letzter Stand": bei JEDEM Disconnect den aktuellen
+      // Dokumentstand für diesen Nutzer sichern (genau einer, Upsert). Schützt vor fremdem
+      // Überschreiben/Löschen, während man weg ist. Defensiv: stört den Disconnect nie.
+      try {
+        const liveDoc = yjsDocs.get(sessionId);
+        if (liveDoc) {
+          const content = liveDoc.getText('content').toString();
+          // Text UND Modell sichern (der Service überspringt, wenn beides leer ist).
+          void upsertAutoVersion(sessionId, userId, content, 'personal', modelOf(liveDoc))
+            .catch((err) => logger.error({ err, sessionId, userId }, '[History] persönlicher Auto-Stand Fehler'));
+        }
+      } catch { /* defensiv */ }
+
+      // N3: Nutzer-Verbindungszähler dekrementieren
+      const left = (userConnections.get(userId) ?? 1) - 1;
+      if (left <= 0) userConnections.delete(userId);
+      else userConnections.set(userId, left);
+
+      clearInterval(heartbeat);
+      connUsers.delete(ws);
+      redis.del(presenceKey)
+        .then(() => logger.info({ sessionId, userId, connId }, '[Presence] Key gelöscht'))
+        .catch((err) => logger.error({ err, sessionId }, '[Presence] Key löschen Fehler'));
 
       sessionConnections.get(sessionId)?.delete(ws);
       if (sessionConnections.get(sessionId)?.size === 0) {
+        // Letzte lokale Verbindung weg: Debounce-Timer canceln (writeState übernimmt den finalen Save).
+        const pendingTimer = saveTimers.get(sessionId);
+        if (pendingTimer) {
+          clearTimeout(pendingTimer);
+          saveTimers.delete(sessionId);
+        }
         sessionConnections.delete(sessionId);
+        resetSession(sessionId);      // Schicht-2-Zustand (Text) aufräumen
+        resetModelSession(sessionId); // Schicht-2-Zustand (Modell) aufräumen
+        // Pub/Sub-Kanal abbestellen
+        subscriber.unsubscribe(`session:${sessionId}:events`)
+          .catch((err) => logger.error({ err, sessionId }, '[Pub/Sub] Unsubscribe Fehler'));
       }
-      console.log(`[WS] disconnect | session: ${sessionId} | user: ${userId}`);
-      redis.srem(`session:${sessionId}:users`, userId)
-        .then(() => console.log(`[Redis] SREM session:${sessionId}:users ${userId} ✅`))
-        .catch((err) => console.error(`[Redis] SREM Fehler:`, err));
+      logger.info({ sessionId, userId }, '[WS] disconnect');
     });
   });
 }
 
 export function broadcastToSession(sessionId: string, data: unknown): void {
-  const connections = sessionConnections.get(sessionId);
-  if (!connections) return;
-  const message = JSON.stringify(data);
-  connections.forEach((ws) => {
-    if (ws.readyState === ws.OPEN) ws.send(message);
+  redis.publish(`session:${sessionId}:events`, JSON.stringify(data))
+    .catch((err) => logger.error({ err, sessionId }, '[Pub/Sub] Publish Fehler'));
+}
+
+// Auto-Sicherung des aktuellen geteilten Live-Stands (Text + Modell) in einen benannten Session-
+// Auto-Slot — für Restore/Veröffentlichen, damit beides immer rückholbar ist. Tut nichts, wenn
+// das Doc gerade nicht geladen ist (niemand verbunden → kein „aktueller" Stand zu schützen).
+export async function buildPreSnapshot(sessionId: string, name: string, author: string): Promise<void> {
+  const liveDoc = yjsDocs.get(sessionId);
+  if (!liveDoc) return;
+  const content = liveDoc.getText('content').toString();
+  await upsertAutoVersion(sessionId, author, content, 'session', modelOf(liveDoc), name);
+}
+
+// Schließt alle offenen WebSocket-Verbindungen und den WebSocket-Server.
+// Muss vor httpServer.close() aufgerufen werden — sonst wartet httpServer.close()
+// ewig auf das Ende der lang-lebigen WS-Verbindungen und der Callback feuert nie.
+export async function closeWebSocketServer(): Promise<void> {
+  if (!wss) return;
+
+  // Laufende Debounce-Timer abbrechen — der finale Snapshot wird unten explizit geschrieben,
+  // damit kein Inhalt verloren geht (Timer würden sonst einfach gecancelt ohne Save).
+  saveTimers.forEach((timer) => clearTimeout(timer));
+  saveTimers.clear();
+
+  // Alle aktiven Sessions persistieren BEVOR die Verbindungen getrennt werden.
+  const flushPromises: Promise<void>[] = [];
+  for (const [sessionId] of sessionConnections) {
+    const ydoc = yjsDocs.get(sessionId);
+    if (!ydoc) continue;
+
+    flushPromises.push(
+      (async () => {
+        try {
+          await persistSnapshot(sessionId, ydoc);
+          logger.info({ sessionId }, '[Shutdown] Snapshot gespeichert');
+        } catch (err) {
+          logger.error({ err, sessionId }, '[Shutdown] Snapshot-Fehler');
+        }
+      })()
+    );
+  }
+
+  if (flushPromises.length > 0) {
+    await Promise.allSettled(flushPromises);
+    logger.info(`[Shutdown] ${flushPromises.length} Session(s) gespeichert`);
+  }
+
+  // Jetzt alle Verbindungen trennen
+  sessionConnections.forEach((clients) => {
+    clients.forEach((ws) => ws.terminate());
   });
+  sessionConnections.clear();
+
+  return new Promise((resolve) => {
+    wss!.close(() => {
+      logger.info('[Shutdown] WebSocket-Server geschlossen');
+      resolve();
+    });
+  });
+}
+
+export function getActiveSessionCount(): number {
+  return sessionConnections.size;
+}
+
+export function getActiveWsConnectionCount(): number {
+  let count = 0;
+  sessionConnections.forEach((clients) => { count += clients.size; });
+  return count;
 }

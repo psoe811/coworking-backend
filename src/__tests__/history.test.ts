@@ -5,10 +5,17 @@ import { app } from '../app';
 
 // History-Service mocken damit Route-Tests unabhängig von der Service-Implementierung sind.
 jest.mock('../services/history/history.service', () => ({
-  createVersion: jest.fn(),
-  getHistory:    jest.fn(),
-  getVersion:    jest.fn(),
-  getDiff:       jest.fn(),
+  createVersion:     jest.fn(),
+  getHistory:        jest.fn(),
+  getVersion:        jest.fn(),
+  getDiff:           jest.fn(),
+  listByScope:       jest.fn().mockResolvedValue([]),
+  countManual:       jest.fn().mockResolvedValue(0),
+  getVersionById:    jest.fn(),
+  deleteVersionById: jest.fn().mockResolvedValue(true),
+  renameVersion:     jest.fn(),
+  SESSION_MANUAL_LIMIT: 10,
+  PERSONAL_MANUAL_LIMIT: 5,
 }));
 
 jest.mock('../config/db', () => {
@@ -24,7 +31,7 @@ jest.mock('../config/db', () => {
 });
 
 jest.mock('../config/redis', () => ({
-  redis: { sadd: jest.fn().mockResolvedValue(1), srem: jest.fn().mockResolvedValue(1) },
+  redis: {},
   connectRedis: jest.fn().mockResolvedValue(undefined),
   subscriber: { on: jest.fn() },
 }));
@@ -34,16 +41,16 @@ jest.mock('y-websocket/bin/utils', () => ({
   setPersistence:    jest.fn(),
 }));
 
-import { createVersion, getHistory, getVersion, getDiff } from '../services/history/history.service';
+import { createVersion, getHistory, getVersion, getDiff, countManual } from '../services/history/history.service';
 import { db } from '../config/db';
 
 const FAKE_VERSION = {
   id: 'version-uuid-1',
-  sessionId: 'session-123',
-  versionNumber: 1,
+  session_id: 'session-123',
+  version_number: 1,
   content: 'SELECT * FROM users',
-  authorId: 'user-abc',
-  createdAt: new Date().toISOString(),
+  author_id: 'user-abc',
+  created_at: new Date().toISOString(),
 };
 
 // ── Route-Tests ────────────────────────────────────────────────────────────────
@@ -57,32 +64,61 @@ describe('M7 — Versionsverlauf (Routen)', () => {
 
       const res = await request(app)
         .post('/api/sessions/session-123/history')
-        .send({ content: 'SELECT * FROM users' });
+        .send({ content: 'SELECT * FROM users', name: 'erster Entwurf' });
 
       expect(res.status).toBe(201);
-      expect(res.body.versionNumber).toBe(1);
+      expect(res.body.version_number).toBe(1);
       expect(res.body.content).toBe('SELECT * FROM users');
     });
 
-    it('verwendet req.user.id als authorId (aus authMiddleware)', async () => {
-      (createVersion as jest.Mock).mockResolvedValueOnce({ ...FAKE_VERSION, authorId: 'dev-user' });
+    it('verwendet req.user.id als author_id (aus authMiddleware)', async () => {
+      (createVersion as jest.Mock).mockResolvedValueOnce({ ...FAKE_VERSION, author_id: 'dev-user' });
 
       await request(app)
+        .post('/api/sessions/session-123/history')
+        .send({ content: 'SELECT 1', name: 'mein Stand' });
+
+      // Ohne AUTH_SERVICE_URL setzt authMiddleware req.user = { id: 'dev-user', ... }
+      expect(createVersion).toHaveBeenCalledWith('session-123', 'SELECT 1', 'dev-user', { name: 'mein Stand', scope: 'session', kind: 'manual' });
+    });
+
+    it('gibt 400 zurück wenn name fehlt (benannter Stand ist Pflicht)', async () => {
+      const res = await request(app)
         .post('/api/sessions/session-123/history')
         .send({ content: 'SELECT 1' });
 
-      // Ohne AUTH_SERVICE_URL setzt authMiddleware req.user = { id: 'dev-user', ... }
-      expect(createVersion).toHaveBeenCalledWith('session-123', 'SELECT 1', 'dev-user');
+      expect(res.status).toBe(400);
+      expect(createVersion).not.toHaveBeenCalled();
     });
 
-    it('verwendet leeren String als Fallback wenn content fehlt', async () => {
-      (createVersion as jest.Mock).mockResolvedValueOnce({ ...FAKE_VERSION, content: '' });
+    it('gibt 409 zurück wenn der Eimer voll ist', async () => {
+      (countManual as jest.Mock).mockResolvedValueOnce(10); // session-Limit erreicht
 
-      await request(app)
+      const res = await request(app)
+        .post('/api/sessions/session-123/history')
+        .send({ content: 'SELECT 1', name: 'noch einer' });
+
+      expect(res.status).toBe(409);
+      expect(res.body.bucket).toBe('session');
+      expect(createVersion).not.toHaveBeenCalled();
+    });
+
+    it('gibt 400 zurück wenn content fehlt oder leer ist', async () => {
+      const res = await request(app)
         .post('/api/sessions/session-123/history')
         .send({});
 
-      expect(createVersion).toHaveBeenCalledWith('session-123', '', expect.any(String));
+      expect(res.status).toBe(400);
+      expect(createVersion).not.toHaveBeenCalled();
+    });
+
+    it('gibt 400 zurück wenn content nur aus Leerzeichen besteht', async () => {
+      const res = await request(app)
+        .post('/api/sessions/session-123/history')
+        .send({ content: '   ' });
+
+      expect(res.status).toBe(400);
+      expect(createVersion).not.toHaveBeenCalled();
     });
   });
 
@@ -90,16 +126,16 @@ describe('M7 — Versionsverlauf (Routen)', () => {
     it('gibt die vollständige Versionsliste mit Autor und Zeitstempel zurück', async () => {
       (getHistory as jest.Mock).mockResolvedValueOnce([
         FAKE_VERSION,
-        { ...FAKE_VERSION, versionNumber: 2, content: 'SELECT id FROM users' },
+        { ...FAKE_VERSION, version_number: 2, content: 'SELECT id FROM users' },
       ]);
 
       const res = await request(app).get('/api/sessions/session-123/history');
 
       expect(res.status).toBe(200);
       expect(res.body).toHaveLength(2);
-      expect(res.body[0]).toHaveProperty('authorId');
-      expect(res.body[0]).toHaveProperty('createdAt');
-      expect(res.body[0]).toHaveProperty('versionNumber');
+      expect(res.body[0]).toHaveProperty('author_id');
+      expect(res.body[0]).toHaveProperty('created_at');
+      expect(res.body[0]).toHaveProperty('version_number');
     });
 
     it('gibt leeres Array zurück wenn noch keine Versionen gespeichert wurden', async () => {
@@ -133,6 +169,11 @@ describe('M7 — Versionsverlauf (Routen)', () => {
       const res = await request(app).get('/api/sessions/session-123/history?offset=-1');
       expect(res.status).toBe(400);
     });
+
+    it('gibt 400 zurück wenn limit größer als 200 ist', async () => {
+      const res = await request(app).get('/api/sessions/session-123/history?limit=201');
+      expect(res.status).toBe(400);
+    });
   });
 
   describe('GET /api/sessions/:id/history/:version', () => {
@@ -143,7 +184,7 @@ describe('M7 — Versionsverlauf (Routen)', () => {
 
       expect(res.status).toBe(200);
       expect(res.body.content).toBe('SELECT * FROM users');
-      expect(res.body.versionNumber).toBe(1);
+      expect(res.body.version_number).toBe(1);
     });
 
     it('gibt 404 zurück wenn die Version nicht existiert', async () => {
@@ -271,10 +312,10 @@ describe('M7 — History Service (Logik)', () => {
     await svcCreate('s1', 'v3', 'user');
     const history = await svcHistory('s1');
 
-    expect(history.map((v: { versionNumber: number }) => v.versionNumber)).toEqual([1, 2, 3]);
+    expect(history.map((v: { version_number: number }) => v.version_number)).toEqual([1, 2, 3]);
   });
 
-  it('gespeicherte Version enthält authorId und createdAt als Date-Objekt', async () => {
+  it('gespeicherte Version enthält author_id und created_at als Date-Objekt', async () => {
     const createdAt = new Date();
     dbQuery
       .mockResolvedValueOnce({ rows: [] })  // BEGIN
@@ -285,8 +326,25 @@ describe('M7 — History Service (Logik)', () => {
     const { createVersion: svcCreate } = jest.requireActual('../services/history/history.service');
     const v = await svcCreate('session-meta', 'inhalt', 'author-xyz');
 
-    expect(v.authorId).toBe('author-xyz');
-    expect(v.createdAt).toBeInstanceOf(Date);
+    expect(v.author_id).toBe('author-xyz');
+    expect(v.created_at).toBeInstanceOf(Date);
+  });
+
+  it('createVersion speichert das Modell als model_json (M11)', async () => {
+    dbQuery
+      .mockResolvedValueOnce({ rows: [] }) // BEGIN
+      .mockResolvedValueOnce({ rows: [] }) // pg_advisory_xact_lock
+      .mockResolvedValueOnce({ rows: [{ id: 'v1', session_id: 's', version_number: 1, content: 'x', author_id: 'u', name: null, scope: 'session', kind: 'manual', model_json: { nodes: [{ id: 't1' }], edges: [] }, created_at: new Date() }] }) // INSERT
+      .mockResolvedValueOnce({ rows: [] }); // COMMIT
+
+    const { createVersion: svcCreate } = jest.requireActual('../services/history/history.service');
+    const v = await svcCreate('s', 'SELECT 1', 'u', { name: 'x', scope: 'session', kind: 'manual', modelJson: { nodes: [{ id: 't1' }], edges: [] } });
+
+    const insertCall = (dbQuery.mock.calls as unknown[][]).find(c => typeof c[0] === 'string' && (c[0] as string).includes('INSERT INTO history'))!;
+    expect(insertCall[0]).toContain('model_json');
+    const params = insertCall[1] as unknown[];
+    expect(String(params[params.length - 1])).toContain('"t1"'); // letzter Param = stringified Modell
+    expect(v.model_json).toEqual({ nodes: [{ id: 't1' }], edges: [] });
   });
 
   it('getDiff markiert geänderte Zeilen korrekt mit + und -', async () => {
@@ -294,10 +352,9 @@ describe('M7 — History Service (Logik)', () => {
       id: `id-${vn}`, session_id: 'session-diff', version_number: vn,
       content, author_id: 'user', created_at: new Date(),
     });
-    // getDiff ruft getVersion(from) und getVersion(to) parallel auf
+    // getDiff holt beide Versionen in einer Query
     dbQuery
-      .mockResolvedValueOnce({ rows: [makeRow(1, 'Zeile 1\nZeile ALT')] })
-      .mockResolvedValueOnce({ rows: [makeRow(2, 'Zeile 1\nZeile NEU')] });
+      .mockResolvedValueOnce({ rows: [makeRow(1, 'Zeile 1\nZeile ALT'), makeRow(2, 'Zeile 1\nZeile NEU')] });
 
     const { getDiff: svcDiff } = jest.requireActual('../services/history/history.service');
     const result = await svcDiff('session-diff', 1, 2);
@@ -312,8 +369,7 @@ describe('M7 — History Service (Logik)', () => {
       content, author_id: 'user', created_at: new Date(),
     });
     dbQuery
-      .mockResolvedValueOnce({ rows: [makeRow(1, 'unverändert\nalt')] })
-      .mockResolvedValueOnce({ rows: [makeRow(2, 'unverändert\nneu')] });
+      .mockResolvedValueOnce({ rows: [makeRow(1, 'unverändert\nalt'), makeRow(2, 'unverändert\nneu')] });
 
     const { getDiff: svcDiff } = jest.requireActual('../services/history/history.service');
     const result = await svcDiff('session-partial', 1, 2);
@@ -329,8 +385,7 @@ describe('M7 — History Service (Logik)', () => {
       content: 'identischer Inhalt', author_id: 'user', created_at: new Date(),
     });
     dbQuery
-      .mockResolvedValueOnce({ rows: [makeRow(1)] })
-      .mockResolvedValueOnce({ rows: [makeRow(2)] });
+      .mockResolvedValueOnce({ rows: [makeRow(1), makeRow(2)] });
 
     const { getDiff: svcDiff } = jest.requireActual('../services/history/history.service');
     const result = await svcDiff('session-same', 1, 2);
@@ -339,9 +394,9 @@ describe('M7 — History Service (Logik)', () => {
   });
 
   it('getDiff gibt undefined zurück wenn eine der Versionen nicht existiert', async () => {
+    // Nur Version 1 gefunden, Version 99 existiert nicht → eine Row zurück
     dbQuery
-      .mockResolvedValueOnce({ rows: [{ id: 'id-1', session_id: 'session-miss', version_number: 1, content: 'inhalt', author_id: 'user', created_at: new Date() }] })
-      .mockResolvedValueOnce({ rows: [] }); // Version 99 nicht gefunden
+      .mockResolvedValueOnce({ rows: [{ id: 'id-1', session_id: 'session-miss', version_number: 1, content: 'inhalt', author_id: 'user', created_at: new Date() }] });
 
     const { getDiff: svcDiff } = jest.requireActual('../services/history/history.service');
     expect(await svcDiff('session-miss', 1, 99)).toBeUndefined();
@@ -364,6 +419,6 @@ describe('M7 — History Service (Logik)', () => {
     const v2 = await svcVersion('session-multi', 2);
 
     expect(v2?.content).toBe('zweiter Stand');
-    expect(v2?.versionNumber).toBe(2);
+    expect(v2?.version_number).toBe(2);
   });
 });

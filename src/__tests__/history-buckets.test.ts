@@ -1,0 +1,126 @@
+// H-Erweiterung — Zwei-Eimer-History: benannte Stände, Eimer-Filter, Voll-Verhalten (409),
+// gezieltes Löschen/Umbenennen mit Rechte- und Auto-Slot-Schutz. Service gemockt, Dev-Modus (owner).
+import request from 'supertest';
+
+jest.mock('../config/db', () => ({ db: { query: jest.fn(), connect: jest.fn() }, connectDB: jest.fn() }));
+jest.mock('../config/redis', () => ({
+  redis: { publish: jest.fn().mockResolvedValue(1), set: jest.fn(), del: jest.fn(), getBuffer: jest.fn().mockResolvedValue(null) },
+  connectRedis: jest.fn().mockResolvedValue(undefined),
+  subscriber: { subscribe: jest.fn(), on: jest.fn(), unsubscribe: jest.fn() },
+}));
+
+jest.mock('../services/history/history.service', () => ({
+  createVersion:        jest.fn().mockResolvedValue({ id: 'v1', scope: 'session', kind: 'manual' }),
+  getHistory:           jest.fn().mockResolvedValue([]),
+  getVersion:           jest.fn(),
+  getDiff:              jest.fn(),
+  listByScope:          jest.fn().mockResolvedValue([]),
+  countManual:          jest.fn().mockResolvedValue(0),
+  getVersionById:       jest.fn(),
+  deleteVersionById:    jest.fn().mockResolvedValue(true),
+  renameVersion:        jest.fn().mockResolvedValue({ id: 'v1', name: 'neu' }),
+  upsertAutoVersion:    jest.fn().mockResolvedValue(undefined),
+  SESSION_MANUAL_LIMIT: 10,
+  PERSONAL_MANUAL_LIMIT: 5,
+}));
+
+import { app } from '../app';
+import { redis } from '../config/redis';
+import {
+  createVersion, listByScope, countManual, getVersionById, deleteVersionById, getVersion,
+} from '../services/history/history.service';
+
+const SID = '11111111-1111-1111-1111-111111111111';
+const VID = '22222222-2222-2222-2222-222222222222';
+
+beforeEach(() => jest.clearAllMocks());
+
+describe('History — Eimer & benannte Stände', () => {
+  it('POST persönlich → createVersion mit scope=personal + countManual auf eigenen Autor', async () => {
+    const res = await request(app).post(`/api/sessions/${SID}/history`)
+      .send({ content: 'SELECT 1', name: 'mein Zwischenstand', scope: 'personal' });
+    expect(res.status).toBe(201);
+    expect(countManual).toHaveBeenCalledWith(SID, 'personal', 'dev-user');
+    expect(createVersion).toHaveBeenCalledWith(SID, 'SELECT 1', 'dev-user', { name: 'mein Zwischenstand', scope: 'personal', kind: 'manual' });
+  });
+
+  it('POST persönlich bei vollem Eimer (5) → 409', async () => {
+    (countManual as jest.Mock).mockResolvedValueOnce(5);
+    const res = await request(app).post(`/api/sessions/${SID}/history`)
+      .send({ content: 'SELECT 1', name: 'noch einer', scope: 'personal' });
+    expect(res.status).toBe(409);
+    expect(res.body.bucket).toBe('personal');
+    expect(res.body.limit).toBe(5);
+  });
+
+  it('GET ?scope=personal → nur eigene Stände', async () => {
+    await request(app).get(`/api/sessions/${SID}/history?scope=personal`);
+    expect(listByScope).toHaveBeenCalledWith(SID, 'personal', 'dev-user');
+  });
+
+  it('GET ?scope=session → geteilte Stände (ohne Autor-Filter)', async () => {
+    await request(app).get(`/api/sessions/${SID}/history?scope=session`);
+    expect(listByScope).toHaveBeenCalledWith(SID, 'session');
+  });
+
+  it('DELETE eines Auto-Slots → 403 (nicht manuell verwaltbar)', async () => {
+    (getVersionById as jest.Mock).mockResolvedValueOnce({ author_id: 'dev-user', scope: 'personal', kind: 'auto', session_id: SID });
+    const res = await request(app).delete(`/api/history/${VID}`);
+    expect(res.status).toBe(403);
+    expect(deleteVersionById).not.toHaveBeenCalled();
+  });
+
+  it('DELETE eines fremden persönlichen Stands → 403', async () => {
+    (getVersionById as jest.Mock).mockResolvedValueOnce({ author_id: 'jemand-anders', scope: 'personal', kind: 'manual', session_id: SID });
+    const res = await request(app).delete(`/api/history/${VID}`);
+    expect(res.status).toBe(403);
+  });
+
+  it('DELETE eines eigenen persönlichen Stands → 204', async () => {
+    (getVersionById as jest.Mock).mockResolvedValueOnce({ author_id: 'dev-user', scope: 'personal', kind: 'manual', session_id: SID });
+    const res = await request(app).delete(`/api/history/${VID}`);
+    expect(res.status).toBe(204);
+    expect(deleteVersionById).toHaveBeenCalledWith(VID);
+  });
+
+  it('DELETE eines geteilten Stands als owner → 204', async () => {
+    // Dev-Modus: checkSessionOwner → owner=true, daher auch ohne Autorschaft erlaubt.
+    (getVersionById as jest.Mock).mockResolvedValueOnce({ author_id: 'jemand-anders', scope: 'session', kind: 'manual', session_id: SID });
+    const res = await request(app).delete(`/api/history/${VID}`);
+    expect(res.status).toBe(204);
+  });
+
+  it('DELETE auf unbekannten Stand → 404', async () => {
+    (getVersionById as jest.Mock).mockResolvedValueOnce(undefined);
+    const res = await request(app).delete(`/api/history/${VID}`);
+    expect(res.status).toBe(404);
+  });
+
+  it('PATCH Umbenennen eines Auto-Slots → 403', async () => {
+    (getVersionById as jest.Mock).mockResolvedValueOnce({ author_id: 'dev-user', scope: 'personal', kind: 'auto', session_id: SID });
+    const res = await request(app).patch(`/api/history/${VID}`).send({ name: 'neu' });
+    expect(res.status).toBe(403);
+  });
+
+  it('PATCH Umbenennen eines eigenen Stands → 200', async () => {
+    (getVersionById as jest.Mock).mockResolvedValueOnce({ author_id: 'dev-user', scope: 'personal', kind: 'manual', session_id: SID });
+    const res = await request(app).patch(`/api/history/${VID}`).send({ name: 'neu' });
+    expect(res.status).toBe(200);
+  });
+
+  it('POST …/history/:version/restore (owner) → 200 + broadcastet history.restored', async () => {
+    (getVersion as jest.Mock).mockResolvedValueOnce({ version_number: 3, content: 'SELECT 1', model_json: null });
+    const res = await request(app).post(`/api/sessions/${SID}/history/3/restore`);
+    expect(res.status).toBe(200);
+    expect(res.body.version_number).toBe(3);
+    expect(redis.publish as jest.Mock).toHaveBeenCalledWith(
+      `session:${SID}:events`, expect.stringContaining('history.restored'),
+    );
+  });
+
+  it('POST …/restore auf unbekannte Version → 404', async () => {
+    (getVersion as jest.Mock).mockResolvedValueOnce(undefined);
+    const res = await request(app).post(`/api/sessions/${SID}/history/99/restore`);
+    expect(res.status).toBe(404);
+  });
+});

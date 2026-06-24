@@ -1,6 +1,7 @@
 // Datenbankverbindung zu PostgreSQL.
 // Exportiert den Connection-Pool (db) und eine Startfunktion (connectDB).
 import { Pool } from 'pg';
+import { logger } from './logger';
 
 // Pool = Sammlung von offenen Datenbankverbindungen, die wiederverwendet werden.
 // Statt bei jeder Anfrage eine neue Verbindung aufzubauen (langsam),
@@ -12,6 +13,9 @@ export const db = new Pool({
   database: process.env.DB_NAME ?? 'projekt5',
   user: process.env.DB_USER ?? 'postgres',
   password: process.env.DB_PASSWORD ?? 'postgres',
+  max: 25, // 25 von 100 PostgreSQL-Standard-Verbindungen — lässt Raum für zweite Instanz beim Deployment
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 5000,
 });
 
 // Wird beim Serverstart aufgerufen (siehe index.ts) um zu prüfen ob die DB erreichbar ist.
@@ -19,6 +23,6 @@ export const db = new Pool({
 // Schlägt der Test fehl, startet der Server nicht.
 export const connectDB = async (): Promise<void> => {
   const client = await db.connect();
-  console.info('PostgreSQL verbunden');
+  logger.info('PostgreSQL verbunden');
   client.release();
 };
