@@ -68,7 +68,9 @@ export interface HistoryVersion {
   model_json: PlainModel | null;   // Modell des Stands (M11) oder null = reine Textversion
   created_at: string;
 }
-export interface SaveStateBody { content: string; name: string; scope?: HistoryScope } // POST …/history
+// POST …/history. model_json optional: gesetzt → speichert DIESES Modell (z. B. eigener Entwurf);
+// weggelassen → Server nimmt das Modell aus dem geteilten Live-Doc.
+export interface SaveStateBody { content: string; name: string; scope?: HistoryScope; model_json?: PlainModel }
 export interface BucketFullError { error: { message: string; status: 409 }; bucket: HistoryScope; limit: number; used: number }
 
 // ── Peer Review (Multi-Reviewer + Adressierung) ───────────────────────────────
