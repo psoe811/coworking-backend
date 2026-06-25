@@ -44,6 +44,21 @@ describe('History — Eimer & benannte Stände', () => {
     expect(createVersion).toHaveBeenCalledWith(SID, 'SELECT 1', 'dev-user', { name: 'mein Zwischenstand', scope: 'personal', kind: 'manual' });
   });
 
+  it('POST mit model_json im Body → createVersion bekommt das Modell aus dem Body (M11-Entwurf)', async () => {
+    const model = { nodes: [{ id: 't1' }], edges: [] };
+    const res = await request(app).post(`/api/sessions/${SID}/history`)
+      .send({ content: 'SELECT 1', name: 'mein Entwurf', scope: 'personal', model_json: model });
+    expect(res.status).toBe(201);
+    expect(createVersion).toHaveBeenCalledWith(SID, 'SELECT 1', 'dev-user', { name: 'mein Entwurf', scope: 'personal', kind: 'manual', modelJson: model });
+  });
+
+  it('POST mit kaputtem model_json → 400', async () => {
+    const res = await request(app).post(`/api/sessions/${SID}/history`)
+      .send({ content: 'SELECT 1', name: 'x', scope: 'personal', model_json: { nodes: 'nope' } });
+    expect(res.status).toBe(400);
+    expect(createVersion).not.toHaveBeenCalled();
+  });
+
   it('POST persönlich bei vollem Eimer (5) → 409', async () => {
     (countManual as jest.Mock).mockResolvedValueOnce(5);
     const res = await request(app).post(`/api/sessions/${SID}/history`)
