@@ -348,18 +348,28 @@ export function setupWebSocketServer(server: Server): void {
         .catch((err) => logger.error({ err, sessionId }, '[Presence] Heartbeat Fehler'));
     }, HEARTBEAT_INTERVAL);
 
-    // N1 (Rollen): Editierrecht bestimmen und dem Client mitteilen (FE schaltet Editor read-only).
+    // N1 (Rollen): Editierrecht bestimmen.
     // Dev-Modus (kein AUTH_SERVICE_URL): immer volle Rechte.
     const role = (request as typeof request & { sessionRole?: SessionRole }).sessionRole;
     const canEdit = !process.env.AUTH_SERVICE_URL || role === 'owner' || role === 'member';
-    ws.send(JSON.stringify({ type: 'session.role', payload: { role: role ?? 'owner', can_edit: canEdit } }));
 
+    // FIX (M10): Yjs-Handshake ZUERST aufsetzen, dann erst session.role senden.
+    // y-websocket erwartet als erste WS-Nachricht einen binären Yjs-Sync-Step. Kommt vorher
+    // ein JSON-Frame, interpretiert y-websocket ihn als kaputte Binary-Message
+    // → "Unexpected end of array" in decoding.js und der Sync bricht ab.
     if (canEdit) {
       setupWSConnection(ws, request, { docName: sessionId, gc: true });
     } else {
       // viewer/reviewer: lesen + Awareness ja, aber eingehende Yjs-Schreib-Updates werden verworfen.
       setupReadonlyConnection(ws, request, sessionId);
     }
+
+    // session.role NACH dem Yjs-Handshake schicken (FE schaltet Editor read-only). 50 ms Puffer reicht.
+    setTimeout(() => {
+      if (ws.readyState === ws.OPEN) {
+        ws.send(JSON.stringify({ type: 'session.role', payload: { role: role ?? 'owner', can_edit: canEdit } }));
+      }
+    }, 50);
 
     ws.on('close', () => {
       // Persönlicher Auto-Stand „mein letzter Stand": bei JEDEM Disconnect den aktuellen
