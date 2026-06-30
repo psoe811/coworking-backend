@@ -7,6 +7,7 @@ import { logger } from '../../config/logger';
 import { getReviewCommentsBatch } from '../comments/comments.repository';
 import { getFeedbackByReviewIds, getAssigneesByReviewIds } from '../reviews/review.service';
 import { checkSessionOwner, requireSessionMember, getSessionRole } from '../../middleware/authorization';
+import { broadcastToSession } from '../websocket/controller';
 
 const INVITE_TTL_SECONDS = Number(process.env.INVITE_TTL_SECONDS ?? 7 * 24 * 3600); // 7 Tage
 
@@ -220,6 +221,7 @@ sessionRoutes.patch('/:id/comment-visibility', async (req: Request, res: Respons
       return;
     }
     await db.query('UPDATE sessions SET comments_hidden_for_reviewers = $1 WHERE id = $2', [hidden, id]);
+    broadcastToSession(id, { type: 'comment-visibility.changed', payload: { hidden } });
     res.json({ comments_hidden_for_reviewers: hidden });
   } catch (err) {
     logger.error({ err, sessionId: id }, '[Sessions] Kommentar-Sichtbarkeit Fehler');
