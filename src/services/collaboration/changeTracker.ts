@@ -6,14 +6,13 @@
 // Die Adapter (onTextChange/onAwareness) GEBEN Events ZURÜCK (kein controller-Import → kein Zirkelimport);
 // die reinen Regel-Funktionen (evaluateDeletion/evaluateOverlap/evaluateStatementConflict) sind isoliert testbar.
 import type * as Y from 'yjs';
-import { ChangeRecord, AwarenessEvent, AWARENESS_EVENT } from './awareness.types';
+import { ChangeRecord, AwarenessEvent, AWARENESS_EVENT, ConflictPayload } from './awareness.types';
 
 const FRESH_MS = Number(process.env.AWARENESS_FRESH_MS ?? 45_000);
 const FEED_THROTTLE_MS = Number(process.env.AWARENESS_FEED_MS ?? 2_000);
 const OVERLAP_THROTTLE_MS = Number(process.env.AWARENESS_OVERLAP_MS ?? 3_000);
 
 export interface User { userId: string; name?: string }
-type ConflictPayload = Extract<AwarenessEvent, { type: 'semantic_conflict' }>['payload'];
 
 interface SessionState {
   recent: Map<number, number>; // Yjs-ClientID des Autors → letzter Schreibzeitpunkt (ms) — „frisch"

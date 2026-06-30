@@ -1,10 +1,13 @@
 // WP3 — Session-Chat (synchrone Begleitkommunikation, Heuristik H1).
 // C5: zusätzlich persistent (Tabelle chat_messages) — Live-Broadcast + nachladbarer Verlauf.
-import { Router, Request, Response, NextFunction } from 'express';
-import { broadcastToSession } from '../websocket/controller';
+import { Router, Request, Response } from 'express';
+import { broadcastToSession } from '../../utils/broadcast';
 import { requireSessionMember } from '../../middleware/authorization';
 import { db } from '../../config/db';
 import { logger } from '../../config/logger';
+import { sendError } from '../../utils/http';
+import { asyncHandler } from '../../utils/asyncHandler';
+import { parsePagination } from '../../utils/pagination';
 
 export const chatRoutes = Router();
 
@@ -19,7 +22,7 @@ chatRoutes.post('/sessions/:id/chat', requireSessionMember, (req: Request, res: 
   const { content } = req.body;
 
   if (!content || typeof content !== 'string' || content.trim().length === 0) {
-    res.status(400).json({ error: { message: 'content ist ein Pflichtfeld', status: 400 } });
+    sendError(res, 400, 'content ist ein Pflichtfeld');
     return;
   }
 
@@ -43,18 +46,13 @@ chatRoutes.post('/sessions/:id/chat', requireSessionMember, (req: Request, res: 
  * @route GET /api/sessions/:id/chat?limit=50&offset=0
  * @desc  Chat-Verlauf der Session (neueste zuerst).
  */
-chatRoutes.get('/sessions/:id/chat', requireSessionMember, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-  try {
-    const limit = Math.min(Math.max(Number(req.query.limit ?? 50), 1), 200);
-    const offset = Math.max(Number(req.query.offset ?? 0), 0);
-    const { rows } = await db.query(
-      `SELECT id, session_id, user_id, content, created_at
-       FROM chat_messages WHERE session_id = $1
-       ORDER BY created_at DESC LIMIT $2 OFFSET $3`,
-      [req.params.id, limit, offset],
-    );
-    res.json(rows);
-  } catch (err) {
-    next(err);
-  }
-});
+chatRoutes.get('/sessions/:id/chat', requireSessionMember, asyncHandler(async (req: Request, res: Response): Promise<void> => {
+  const { limit, offset } = parsePagination(req.query);
+  const { rows } = await db.query(
+    `SELECT id, session_id, user_id, content, created_at
+     FROM chat_messages WHERE session_id = $1
+     ORDER BY created_at DESC LIMIT $2 OFFSET $3`,
+    [req.params.id, limit, offset],
+  );
+  res.json(rows);
+}));

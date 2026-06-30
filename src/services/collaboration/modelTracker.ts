@@ -8,13 +8,11 @@
 // gelöschten Kante (das Array-Delta liefert nur die Anzahl). lastModel ersetzt das frühere,
 // unzuverlässige oldValue/Delta-Auslesen — analog zu lastText im Text-Tracker.
 import type * as Y from 'yjs';
-import { ChangeRecord, AwarenessEvent, AWARENESS_EVENT, ChangeWhat } from './awareness.types';
+import { ChangeRecord, AwarenessEvent, AWARENESS_EVENT, ChangeWhat, ConflictPayload } from './awareness.types';
 import { toPlainModel } from './model.types';
 
 const FRESH_MS = Number(process.env.AWARENESS_FRESH_MS ?? 45_000);
 const FEED_THROTTLE_MS = Number(process.env.AWARENESS_FEED_MS ?? 2_000);
-
-type ConflictPayload = Extract<AwarenessEvent, { type: 'semantic_conflict' }>['payload'];
 
 // Plain-Form des Modells (wie model.types.toPlainModel liefert).
 export interface PlainModel {

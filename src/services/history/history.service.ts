@@ -1,4 +1,5 @@
 import { db } from '../../config/db';
+import { PlainModelJson } from '../../types/model';
 
 export type HistoryScope = 'session' | 'personal';
 export type HistoryKind = 'manual' | 'auto';
@@ -37,8 +38,6 @@ function rowToVersion(row: Record<string, unknown>): Version {
         created_at:     row.created_at as Date,
     };
 }
-
-export interface PlainModelJson { nodes?: unknown[]; edges?: unknown[] }
 
 interface CreateOpts {
     name?: string | null;

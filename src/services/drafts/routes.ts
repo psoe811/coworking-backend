@@ -1,9 +1,11 @@
 // Privates Arbeitsmodell (Entwurf) — REST. Routen werden in app.ts unter /api eingebunden.
 // CRUD: nur der eigene Entwurf (über req.user.id gekeyt). Veröffentlichen: merge=Editor, replace=owner.
 import { Router, Request, Response, NextFunction } from 'express';
+import { sendError } from '../../utils/http';
 import { requireSessionMember, ensureModelEditor, checkSessionOwner } from '../../middleware/authorization';
 import { upsertDraft, getDraft, deleteDraft } from './drafts.service';
-import { broadcastToSession, buildPreSnapshot } from '../websocket/controller';
+import { buildPreSnapshot } from '../websocket/controller';
+import { broadcastToSession } from '../../utils/broadcast';
 
 export const draftRoutes = Router();
 
@@ -22,7 +24,7 @@ draftRoutes.put('/sessions/:id/draft', requireSessionMember, async (req: Request
   try {
     const { content, model_json } = req.body;
     if (content !== undefined && typeof content !== 'string') {
-      res.status(400).json({ error: { message: 'content muss ein String sein', status: 400 } });
+      sendError(res, 400, 'content muss ein String sein');
       return;
     }
     const draft = await upsertDraft(req.params.id, req.user!.id, content ?? '', model_json ?? null);
@@ -30,7 +32,7 @@ draftRoutes.put('/sessions/:id/draft', requireSessionMember, async (req: Request
   } catch (err) {
     // FK-Violation (23503): Session existiert nicht
     if (typeof err === 'object' && err !== null && 'code' in err && (err as { code: string }).code === '23503') {
-      res.status(404).json({ error: { message: 'Session nicht gefunden', status: 404 } });
+      sendError(res, 404, 'Session nicht gefunden');
       return;
     }
     next(err);
@@ -58,7 +60,7 @@ draftRoutes.post('/sessions/:id/draft/publish', requireSessionMember, async (req
     // Rechte: replace nur owner; merge Editor (owner/member).
     if (mode === 'replace') {
       if (!(await checkSessionOwner(req.user!.id, sessionId))) {
-        res.status(403).json({ error: { message: 'Ersetzendes Veröffentlichen ist nur dem Owner erlaubt', status: 403 } });
+        sendError(res, 403, 'Ersetzendes Veröffentlichen ist nur dem Owner erlaubt');
         return;
       }
     } else if (!(await ensureModelEditor(req.user!.id, sessionId, res))) {
@@ -67,7 +69,7 @@ draftRoutes.post('/sessions/:id/draft/publish', requireSessionMember, async (req
 
     const draft = await getDraft(sessionId, req.user!.id);
     if (!draft || (draft.content.trim().length === 0 && !draft.model_json)) {
-      res.status(400).json({ error: { message: 'Kein Entwurf zum Veröffentlichen vorhanden', status: 400 } });
+      sendError(res, 400, 'Kein Entwurf zum Veröffentlichen vorhanden');
       return;
     }
 

@@ -1,6 +1,7 @@
 // Privates Arbeitsmodell (Entwurf) — eine Zeile je (Session, Nutzer), Upsert.
 // Importiert nur db → kein Zirkelimport.
 import { db } from '../../config/db';
+import { PlainModelJson } from '../../types/model';
 
 export interface SessionDraft {
   session_id: string;
@@ -11,8 +12,6 @@ export interface SessionDraft {
 }
 
 const DRAFT_COLS = 'session_id, user_id, content, model_json, updated_at';
-
-export interface PlainModelJson { nodes?: unknown[]; edges?: unknown[] }
 
 export async function upsertDraft(
   sessionId: string,

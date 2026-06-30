@@ -22,8 +22,8 @@ jest.mock('../config/redis', () => ({
   connectRedis: jest.fn().mockResolvedValue(undefined),
 }));
 
-// WebSocket-Controller mocken damit broadcastToSession-Aufrufe überprüft werden können.
-jest.mock('../services/websocket/controller', () => ({
+// Broadcast-Util mocken damit broadcastToSession-Aufrufe überprüft werden können.
+jest.mock('../utils/broadcast', () => ({
   broadcastToSession: jest.fn(),
 }));
 
@@ -41,7 +41,7 @@ jest.mock('../middleware/authorization', () => {
   return { ...actual, getSessionRole: jest.fn().mockResolvedValue('owner') };
 });
 
-import { broadcastToSession } from '../services/websocket/controller';
+import { broadcastToSession } from '../utils/broadcast';
 import { getSessionRole } from '../middleware/authorization';
 
 // Wiederverwendbarer Fake-Kommentar — entspricht dem was die DB zurückgeben würde.

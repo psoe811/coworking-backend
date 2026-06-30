@@ -1,14 +1,15 @@
 // H7 — Aufgaben-/Zuständigkeits-Ebene (REST). Routen werden in app.ts unter /api eingebunden.
 // Rollen: anlegen/ändern = owner/member; lesen = alle Mitglieder; löschen = Ersteller oder owner.
 import { Router, Request, Response, NextFunction } from 'express';
-import { UUID_REGEX } from '../../utils/validation';
+import { sendError } from '../../utils/http';
+import { requireUuidParam } from '../../middleware/validateParams';
 import {
   requireModelEditor,
   requireSessionMember,
   ensureModelEditor,
   checkSessionOwner,
 } from '../../middleware/authorization';
-import { broadcastToSession } from '../websocket/controller';
+import { broadcastToSession } from '../../utils/broadcast';
 import { createTask, getTasks, getTask, updateTask, deleteTask, TaskStatus } from './tasks.service';
 
 export const taskRoutes = Router();
@@ -22,15 +23,15 @@ taskRoutes.post('/sessions/:id/tasks', requireModelEditor, async (req: Request, 
     const { title, description, assignee_user_id } = req.body;
 
     if (!title || typeof title !== 'string' || title.trim().length === 0) {
-      res.status(400).json({ error: { message: 'title ist ein Pflichtfeld', status: 400 } });
+      sendError(res, 400, 'title ist ein Pflichtfeld');
       return;
     }
     if (description !== undefined && description !== null && typeof description !== 'string') {
-      res.status(400).json({ error: { message: 'description muss ein String sein', status: 400 } });
+      sendError(res, 400, 'description muss ein String sein');
       return;
     }
     if (assignee_user_id !== undefined && assignee_user_id !== null && typeof assignee_user_id !== 'string') {
-      res.status(400).json({ error: { message: 'assignee_user_id muss ein String sein', status: 400 } });
+      sendError(res, 400, 'assignee_user_id muss ein String sein');
       return;
     }
 
@@ -44,7 +45,7 @@ taskRoutes.post('/sessions/:id/tasks', requireModelEditor, async (req: Request, 
   } catch (err) {
     // FK-Violation (23503): Session existiert nicht
     if (typeof err === 'object' && err !== null && 'code' in err && (err as { code: string }).code === '23503') {
-      res.status(404).json({ error: { message: 'Session nicht gefunden', status: 404 } });
+      sendError(res, 404, 'Session nicht gefunden');
       return;
     }
     next(err);
@@ -61,35 +62,31 @@ taskRoutes.get('/sessions/:id/tasks', requireSessionMember, async (req: Request,
 });
 
 // PATCH /tasks/:taskId — ändern/zuweisen/Status (owner/member; Session aus der Aufgabe aufgelöst)
-taskRoutes.patch('/tasks/:taskId', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+taskRoutes.patch('/tasks/:taskId', requireUuidParam('taskId'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const { taskId } = req.params;
-    if (!UUID_REGEX.test(taskId)) {
-      res.status(400).json({ error: { message: 'taskId muss eine gültige UUID sein', status: 400 } });
-      return;
-    }
     const existing = await getTask(taskId);
     if (!existing) {
-      res.status(404).json({ error: { message: 'Aufgabe nicht gefunden', status: 404 } });
+      sendError(res, 404, 'Aufgabe nicht gefunden');
       return;
     }
     if (!(await ensureModelEditor(req.user!.id, existing.session_id, res))) return;
 
     const { title, description, assignee_user_id, status } = req.body;
     if (title !== undefined && (typeof title !== 'string' || title.trim().length === 0)) {
-      res.status(400).json({ error: { message: 'title darf nicht leer sein', status: 400 } });
+      sendError(res, 400, 'title darf nicht leer sein');
       return;
     }
     if (description !== undefined && description !== null && typeof description !== 'string') {
-      res.status(400).json({ error: { message: 'description muss ein String sein', status: 400 } });
+      sendError(res, 400, 'description muss ein String sein');
       return;
     }
     if (assignee_user_id !== undefined && assignee_user_id !== null && typeof assignee_user_id !== 'string') {
-      res.status(400).json({ error: { message: 'assignee_user_id muss ein String sein', status: 400 } });
+      sendError(res, 400, 'assignee_user_id muss ein String sein');
       return;
     }
     if (status !== undefined && !VALID_STATUS.includes(status)) {
-      res.status(400).json({ error: { message: "status muss 'open', 'in_progress' oder 'done' sein", status: 400 } });
+      sendError(res, 400, "status muss 'open', 'in_progress' oder 'done' sein");
       return;
     }
 
@@ -107,21 +104,17 @@ taskRoutes.patch('/tasks/:taskId', async (req: Request, res: Response, next: Nex
 });
 
 // DELETE /tasks/:taskId — löschen (Ersteller oder owner)
-taskRoutes.delete('/tasks/:taskId', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+taskRoutes.delete('/tasks/:taskId', requireUuidParam('taskId'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const { taskId } = req.params;
-    if (!UUID_REGEX.test(taskId)) {
-      res.status(400).json({ error: { message: 'taskId muss eine gültige UUID sein', status: 400 } });
-      return;
-    }
     const existing = await getTask(taskId);
     if (!existing) {
-      res.status(404).json({ error: { message: 'Aufgabe nicht gefunden', status: 404 } });
+      sendError(res, 404, 'Aufgabe nicht gefunden');
       return;
     }
     const isOwner = await checkSessionOwner(req.user!.id, existing.session_id);
     if (existing.created_by !== req.user!.id && !isOwner) {
-      res.status(403).json({ error: { message: 'Nur der Ersteller oder ein Owner darf die Aufgabe löschen', status: 403 } });
+      sendError(res, 403, 'Nur der Ersteller oder ein Owner darf die Aufgabe löschen');
       return;
     }
     await deleteTask(taskId);

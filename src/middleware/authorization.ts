@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction, RequestHandler } from 'express';
 import { db } from '../config/db';
+import type { SessionRole } from '../types/roles';
 
 // N1 — Autorisierung: eine SQL-Quelle (getSessionRole, s. u.).
 // Mitgliedschaft und Owner-Status werden aus der Rolle abgeleitet — kein
@@ -27,11 +28,9 @@ export const requireSessionMember: RequestHandler = async (req: Request, res: Re
   }
 };
 
-// ── Abgestufte Rollen (Erweiterung über owner/member hinaus) ───────────────────
-// member      = vollwertiger Mitarbeiter (Modell editieren + kommentieren + Peer Review)
-// commentator = nur kommentieren + geteilten Stand mit Kommentaren sehen (KEIN Edit, KEINE Peer-Review)
-// spectator   = nur das Modell sehen (kein Text, keine Kommentare)
-export type SessionRole = 'owner' | 'member' | 'commentator' | 'spectator';
+// ── Abgestufte Rollen — der Typ liegt zentral in types/roles.ts und wird hier
+// re-exportiert, damit bestehende Importe aus diesem Modul weiter funktionieren. ──
+export type { SessionRole };
 
 // Rolle des Nutzers in der Session (oder null). Dev-Modus (kein AUTH_SERVICE_URL): 'owner' (volle Rechte).
 export async function getSessionRole(userId: string, sessionId: string): Promise<SessionRole | null> {

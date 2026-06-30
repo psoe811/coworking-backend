@@ -55,6 +55,9 @@ export interface SemanticConflictEvent {
 
 export type AwarenessEvent = ChangeAwarenessEvent | SemanticConflictEvent;
 
+// Payload eines semantischen Konflikts — vorher doppelt in changeTracker/modelTracker definiert.
+export type ConflictPayload = Extract<AwarenessEvent, { type: 'semantic_conflict' }>['payload'];
+
 // ── Telepointer-Awareness-State (y-protocols/awareness) ───────────────────────
 // Form, die jeder Client lokal setzt und die anderen rendern.
 export interface AwarenessState {

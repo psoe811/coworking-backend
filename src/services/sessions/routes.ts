@@ -1,5 +1,6 @@
 // Session-Service: verwaltet Kollaborations-Sessions
 import { Router, Request, Response } from 'express';
+import { sendError } from '../../utils/http';
 import { randomUUID } from 'crypto';
 import { db } from '../../config/db';
 import { redis } from '../../config/redis';
@@ -32,7 +33,7 @@ sessionRoutes.post('/', async (req: Request, res: Response) => {
   const created_by = req.user!.id;
 
   if (!name || typeof name !== 'string' || name.trim().length === 0) {
-    res.status(400).json({ error: { message: 'name ist ein Pflichtfeld und muss ein String sein', status: 400 } });
+    sendError(res, 400, 'name ist ein Pflichtfeld und muss ein String sein');
     return;
   }
 
@@ -71,7 +72,7 @@ sessionRoutes.post('/', async (req: Request, res: Response) => {
   } catch (error) {
     if (client) await client.query('ROLLBACK').catch(() => {});
     logger.error({ err: error }, '[Sessions] Fehler beim Erstellen');
-    res.status(500).json({ error: { message: 'Interner Serverfehler', status: 500 } });
+    sendError(res, 500, 'Interner Serverfehler');
   } finally {
     if (client) client.release();
   }
@@ -99,7 +100,7 @@ sessionRoutes.get('/', async (req: Request, res: Response) => {
     res.json(result);
   } catch (error) {
     logger.error({ err: error }, '[Sessions] Übersicht Fehler');
-    res.status(500).json({ error: { message: 'Interner Serverfehler', status: 500 } });
+    sendError(res, 500, 'Interner Serverfehler');
   }
 });
 
@@ -116,7 +117,7 @@ sessionRoutes.get('/:id', requireSessionMember, async (req: Request, res: Respon
     );
 
     if (sessionResult.rows.length === 0) {
-      res.status(404).json({ error: { message: 'Session nicht gefunden', status: 404 } });
+      sendError(res, 404, 'Session nicht gefunden');
       return;
     }
 
@@ -136,7 +137,7 @@ sessionRoutes.get('/:id', requireSessionMember, async (req: Request, res: Respon
     });
   } catch (error) {
     logger.error({ err: error }, '[Sessions] Fehler beim Abrufen');
-    res.status(500).json({ error: { message: 'Interner Serverfehler', status: 500 } });
+    sendError(res, 500, 'Interner Serverfehler');
   }
 });
 
@@ -162,13 +163,13 @@ sessionRoutes.delete('/:id', requireSessionMember, async (req: Request, res: Res
 
     const existing = await db.query(`SELECT id FROM sessions WHERE id = $1`, [id]);
     if (existing.rows.length === 0) {
-      res.status(404).json({ error: { message: 'Session nicht gefunden', status: 404 } });
+      sendError(res, 404, 'Session nicht gefunden');
     } else {
-      res.status(403).json({ error: { message: 'Nur der Ersteller darf die Session löschen', status: 403 } });
+      sendError(res, 403, 'Nur der Ersteller darf die Session löschen');
     }
   } catch (error) {
     logger.error({ err: error }, '[Sessions] Fehler beim Löschen');
-    res.status(500).json({ error: { message: 'Interner Serverfehler', status: 500 } });
+    sendError(res, 500, 'Interner Serverfehler');
   }
 });
 
@@ -202,7 +203,7 @@ sessionRoutes.get('/:id/reviews', requireSessionMember, async (req: Request, res
     res.json(reviews);
   } catch (err) {
     logger.error({ err }, '[Sessions] Reviews laden Fehler');
-    res.status(500).json({ error: { message: 'Reviews konnten nicht geladen werden', status: 500 } });
+    sendError(res, 500, 'Reviews konnten nicht geladen werden');
   }
 });
 
@@ -211,19 +212,19 @@ sessionRoutes.patch('/:id/comment-visibility', async (req: Request, res: Respons
   const { id } = req.params;
   const { hidden } = req.body ?? {};
   if (typeof hidden !== 'boolean') {
-    res.status(400).json({ error: { message: 'hidden muss ein Boolean sein', status: 400 } });
+    sendError(res, 400, 'hidden muss ein Boolean sein');
     return;
   }
   try {
     if (!await checkSessionOwner(req.user!.id, id)) {
-      res.status(403).json({ error: { message: 'Nur der Owner darf die Kommentar-Sichtbarkeit ändern', status: 403 } });
+      sendError(res, 403, 'Nur der Owner darf die Kommentar-Sichtbarkeit ändern');
       return;
     }
     await db.query('UPDATE sessions SET comments_hidden_for_reviewers = $1 WHERE id = $2', [hidden, id]);
     res.json({ comments_hidden_for_reviewers: hidden });
   } catch (err) {
     logger.error({ err, sessionId: id }, '[Sessions] Kommentar-Sichtbarkeit Fehler');
-    res.status(500).json({ error: { message: 'Sichtbarkeit konnte nicht geändert werden', status: 500 } });
+    sendError(res, 500, 'Sichtbarkeit konnte nicht geändert werden');
   }
 });
 
@@ -235,19 +236,19 @@ sessionRoutes.post('/:id/members', async (req: Request, res: Response) => {
   const { userId, role } = req.body;
 
   if (!userId || typeof userId !== 'string' || userId.trim().length === 0) {
-    res.status(400).json({ error: { message: 'userId ist ein Pflichtfeld', status: 400 } });
+    sendError(res, 400, 'userId ist ein Pflichtfeld');
     return;
   }
   // Rolle optional; 'owner' wird hier bewusst nicht vergeben (entsteht nur beim Anlegen).
   const assignedRole = role ?? 'member';
   if (!ASSIGNABLE_ROLES.includes(assignedRole)) {
-    res.status(400).json({ error: { message: `role muss eine von ${ASSIGNABLE_ROLES.join('|')} sein`, status: 400 } });
+    sendError(res, 400, `role muss eine von ${ASSIGNABLE_ROLES.join('|')} sein`);
     return;
   }
 
   try {
     if (!await checkSessionOwner(requestingUserId, id)) {
-      res.status(403).json({ error: { message: 'Nur der Owner darf Mitglieder hinzufügen', status: 403 } });
+      sendError(res, 403, 'Nur der Owner darf Mitglieder hinzufügen');
       return;
     }
 
@@ -260,7 +261,7 @@ sessionRoutes.post('/:id/members', async (req: Request, res: Response) => {
     res.status(204).send();
   } catch (err) {
     logger.error({ err, sessionId: id }, '[Sessions] Mitglied hinzufügen Fehler');
-    res.status(500).json({ error: { message: 'Mitglied konnte nicht hinzugefügt werden', status: 500 } });
+    sendError(res, 500, 'Mitglied konnte nicht hinzugefügt werden');
   }
 });
 
@@ -271,12 +272,12 @@ sessionRoutes.delete('/:id/members/:userId', async (req: Request, res: Response)
 
   try {
     if (!await checkSessionOwner(requestingUserId, id)) {
-      res.status(403).json({ error: { message: 'Nur der Owner darf Mitglieder entfernen', status: 403 } });
+      sendError(res, 403, 'Nur der Owner darf Mitglieder entfernen');
       return;
     }
 
     if (userId === requestingUserId) {
-      res.status(400).json({ error: { message: 'Owner kann sich nicht selbst entfernen', status: 400 } });
+      sendError(res, 400, 'Owner kann sich nicht selbst entfernen');
       return;
     }
 
@@ -285,11 +286,11 @@ sessionRoutes.delete('/:id/members/:userId', async (req: Request, res: Response)
       [id, userId]
     );
     if (memberCheck.rows.length === 0) {
-      res.status(404).json({ error: { message: 'Mitglied nicht gefunden', status: 404 } });
+      sendError(res, 404, 'Mitglied nicht gefunden');
       return;
     }
     if (memberCheck.rows[0].role === 'owner') {
-      res.status(403).json({ error: { message: 'Owner kann nicht entfernt werden', status: 403 } });
+      sendError(res, 403, 'Owner kann nicht entfernt werden');
       return;
     }
 
@@ -300,7 +301,7 @@ sessionRoutes.delete('/:id/members/:userId', async (req: Request, res: Response)
     res.status(204).send();
   } catch (err) {
     logger.error({ err, sessionId: id }, '[Sessions] Mitglied entfernen Fehler');
-    res.status(500).json({ error: { message: 'Mitglied konnte nicht entfernt werden', status: 500 } });
+    sendError(res, 500, 'Mitglied konnte nicht entfernt werden');
   }
 });
 
@@ -309,12 +310,12 @@ sessionRoutes.post('/:id/invite', async (req: Request, res: Response) => {
   const { id } = req.params;
   const role = req.body?.role ?? 'member';
   if (!ASSIGNABLE_ROLES.includes(role)) {
-    res.status(400).json({ error: { message: `role muss eine von ${ASSIGNABLE_ROLES.join('|')} sein`, status: 400 } });
+    sendError(res, 400, `role muss eine von ${ASSIGNABLE_ROLES.join('|')} sein`);
     return;
   }
   try {
     if (!await checkSessionOwner(req.user!.id, id)) {
-      res.status(403).json({ error: { message: 'Nur der Owner darf einladen', status: 403 } });
+      sendError(res, 403, 'Nur der Owner darf einladen');
       return;
     }
     const token = randomUUID();
@@ -322,7 +323,7 @@ sessionRoutes.post('/:id/invite', async (req: Request, res: Response) => {
     res.status(201).json({ token, expires_at: new Date(Date.now() + INVITE_TTL_SECONDS * 1000).toISOString() });
   } catch (err) {
     logger.error({ err, sessionId: id }, '[Sessions] Einladung Fehler');
-    res.status(500).json({ error: { message: 'Einladung konnte nicht erstellt werden', status: 500 } });
+    sendError(res, 500, 'Einladung konnte nicht erstellt werden');
   }
 });
 
@@ -331,18 +332,18 @@ sessionRoutes.post('/:id/join', async (req: Request, res: Response) => {
   const { id } = req.params;
   const { token } = req.body ?? {};
   if (!token || typeof token !== 'string') {
-    res.status(400).json({ error: { message: 'token ist ein Pflichtfeld', status: 400 } });
+    sendError(res, 400, 'token ist ein Pflichtfeld');
     return;
   }
   try {
     const raw = await redis.get(`invite:${token}`);
     if (!raw) {
-      res.status(404).json({ error: { message: 'Ungültiges oder abgelaufenes Token', status: 404 } });
+      sendError(res, 404, 'Ungültiges oder abgelaufenes Token');
       return;
     }
     const invite = JSON.parse(raw) as { sessionId: string; role: string };
     if (invite.sessionId !== id) {
-      res.status(400).json({ error: { message: 'Token gehört nicht zu dieser Session', status: 400 } });
+      sendError(res, 400, 'Token gehört nicht zu dieser Session');
       return;
     }
     await db.query(
@@ -352,6 +353,6 @@ sessionRoutes.post('/:id/join', async (req: Request, res: Response) => {
     res.status(200).json({ role: invite.role });
   } catch (err) {
     logger.error({ err, sessionId: id }, '[Sessions] Beitritt Fehler');
-    res.status(500).json({ error: { message: 'Beitritt fehlgeschlagen', status: 500 } });
+    sendError(res, 500, 'Beitritt fehlgeschlagen');
   }
 });

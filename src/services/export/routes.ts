@@ -1,6 +1,7 @@
 // WP2 — Datenexport: Session-/Dokument-Export (Kleppmann „Longevity"/Portabilität)
 // + nutzerbezogener Export (DSGVO-Auskunftsrecht, Art. 15) — ergänzt M21.
 import { Router, Request, Response, NextFunction } from 'express';
+import { sendError } from '../../utils/http';
 import * as Y from 'yjs';
 import { db } from '../../config/db';
 import { requireSessionMember } from '../../middleware/authorization';
@@ -52,7 +53,7 @@ exportRoutes.get('/sessions/:id/export', requireSessionMember, async (req: Reque
       [id],
     );
     if (session.rows.length === 0) {
-      res.status(404).json({ error: { message: 'Session nicht gefunden', status: 404 } });
+      sendError(res, 404, 'Session nicht gefunden');
       return;
     }
 

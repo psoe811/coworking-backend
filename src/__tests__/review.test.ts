@@ -3,7 +3,7 @@
 import request from 'supertest';
 
 jest.mock('../config/db', () => ({ db: { query: jest.fn() } }));
-jest.mock('../services/websocket/controller', () => ({ broadcastToSession: jest.fn() }));
+jest.mock('../utils/broadcast', () => ({ broadcastToSession: jest.fn() }));
 jest.mock('../services/notifications/notification.service', () => ({
   notifyReviewCreated: jest.fn(),
   notifyReviewFeedback: jest.fn(),
@@ -19,7 +19,7 @@ jest.mock('../services/reviews/review.service', () => ({
 
 import { app } from '../app';
 import { db } from '../config/db';
-import { broadcastToSession } from '../services/websocket/controller';
+import { broadcastToSession } from '../utils/broadcast';
 import { createReview, getReview, getReviewMeta, isAssignee, addFeedback, closeReview } from '../services/reviews/review.service';
 
 const SID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';

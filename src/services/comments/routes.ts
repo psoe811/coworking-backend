@@ -2,12 +2,12 @@
 // Kommentare sind einer Session zugeordnet und werden dauerhaft in PostgreSQL gespeichert.
 // Routen werden in app.ts unter /api eingebunden.
 import { Request, Response, Router } from 'express';
+import { sendError, assertUuid } from '../../utils/http';
 import { db } from '../../config/db';
 import { logger } from '../../config/logger';
-import { broadcastToSession } from '../websocket/controller';
+import { broadcastToSession } from '../../utils/broadcast';
 import { notifyCommentReply, notifyMentions, notifyNewComment } from '../notifications/notification.service';
 import { COMMENT_COLS } from './comments.repository';
-import { UUID_REGEX } from '../../utils/validation';
 import { requireSessionMember, requireComment, canSeeInternal, canSeeComments, getSessionRole, ensureCommenter } from '../../middleware/authorization';
 
 export const commentRoutes = Router();
@@ -32,7 +32,7 @@ commentRoutes.post('/sessions/:id/comments', requireComment, async (req: Request
     const author_id = req.user!.id;
 
     if (!content || typeof content !== 'string' || content.trim().length === 0) {
-        res.status(400).json({ error: { message: 'content ist ein Pflichtfeld', status: 400 } });
+        sendError(res, 400, 'content ist ein Pflichtfeld');
         return;
     }
 
@@ -45,29 +45,23 @@ commentRoutes.post('/sessions/:id/comments', requireComment, async (req: Request
             position.line < 0 ||
             position.character < 0
         ) {
-            res.status(400).json({ error: { message: 'position muss { line: number, character: number } mit ganzen Zahlen ≥ 0 sein', status: 400 } });
+            sendError(res, 400, 'position muss { line: number, character: number } mit ganzen Zahlen ≥ 0 sein');
             return;
         }
     }
 
     // parent_id ist optional — wenn angegeben muss es eine gültige UUID sein.
-    if (parent_id !== undefined && parent_id !== null && (typeof parent_id !== 'string' || !UUID_REGEX.test(parent_id))) {
-        res.status(400).json({ error: { message: 'parent_id muss eine gültige UUID sein', status: 400 } });
-        return;
-    }
+    if (parent_id != null && !assertUuid(res, parent_id, 'parent_id')) return;
 
     // review_id validieren:
     if (review_id) {
-        if (typeof review_id !== 'string' || !UUID_REGEX.test(review_id)) {
-            res.status(400).json({ error: { message: 'review_id muss eine gültige UUID sein', status: 400 } });
-            return;
-        }
+        if (!assertUuid(res, review_id, 'review_id')) return;
         const r = await db.query(
             'SELECT session_id FROM reviews WHERE id = $1',
             [review_id]
         );
         if (r.rows.length === 0 || r.rows[0].session_id !== id) {
-            res.status(400).json({ error: { message: 'review_id ungültig oder gehört zu einer anderen Session', status: 400 } });
+            sendError(res, 400, 'review_id ungültig oder gehört zu einer anderen Session');
             return;
         }
     }
@@ -79,15 +73,15 @@ commentRoutes.post('/sessions/:id/comments', requireComment, async (req: Request
                 `SELECT session_id, parent_id FROM comments WHERE id = $1`, [parent_id]
             );
             if (parent.rows.length === 0) {
-                res.status(400).json({ error: { message: 'parent_id verweist auf keinen existierenden Kommentar', status: 400 } });
+                sendError(res, 400, 'parent_id verweist auf keinen existierenden Kommentar');
                 return;
             }
             if (parent.rows[0].session_id !== id) {
-                res.status(400).json({ error: { message: 'parent_id gehört zu einer anderen Session', status: 400 } });
+                sendError(res, 400, 'parent_id gehört zu einer anderen Session');
                 return;
             }
             if (parent.rows[0].parent_id !== null) {
-                res.status(400).json({ error: { message: 'Antworten sind nur auf Wurzelkommentare erlaubt (eine Ebene)', status: 400 } });
+                sendError(res, 400, 'Antworten sind nur auf Wurzelkommentare erlaubt (eine Ebene)');
                 return;
             }
         }
@@ -111,11 +105,11 @@ commentRoutes.post('/sessions/:id/comments', requireComment, async (req: Request
     } catch (err) {
         // PostgreSQL FK-Violation (23503): Session existiert nicht
         if (typeof err === 'object' && err !== null && 'code' in err && (err as { code: string }).code === '23503') {
-            res.status(404).json({ error: { message: 'Session nicht gefunden', status: 404 } });
+            sendError(res, 404, 'Session nicht gefunden');
             return;
         }
         logger.error({ err, sessionId: id }, '[Comments] Fehler beim Erstellen');
-        res.status(500).json({ error: { message: 'Kommentar konnte nicht gespeichert werden', status: 500 } });
+        sendError(res, 500, 'Kommentar konnte nicht gespeichert werden');
     }
 });
 
@@ -136,7 +130,7 @@ commentRoutes.get('/sessions/:id/comments', requireSessionMember, async (req: Re
         const role = await getSessionRole(req.user!.id, id);
         // spectator sieht keine Kommentare (nur das Modell).
         if (!canSeeComments(role)) {
-            res.status(403).json({ error: { message: 'Diese Rolle darf keine Kommentare sehen', status: 403 } });
+            sendError(res, 403, 'Diese Rolle darf keine Kommentare sehen');
             return;
         }
         // Globaler Schalter: hat das Team die Kommentare ausgeblendet, sehen commentator keine.
@@ -158,7 +152,7 @@ commentRoutes.get('/sessions/:id/comments', requireSessionMember, async (req: Re
         res.json(result.rows);
     } catch (err) {
         logger.error({ err, sessionId: id }, '[Comments] Fehler beim Abrufen');
-        res.status(500).json({ error: { message: 'Kommentare konnten nicht abgerufen werden', status: 500 } });
+        sendError(res, 500, 'Kommentare konnten nicht abgerufen werden');
     }
 });
 
@@ -178,7 +172,7 @@ commentRoutes.patch('/comments/:id/resolve', async (req: Request, res: Response)
     try {
         const existing = await db.query(`SELECT ${COMMENT_COLS} FROM comments WHERE id = $1`, [id]);
         if (existing.rows.length === 0) {
-            res.status(404).json({ error: { message: 'Kommentar nicht gefunden', status: 404 } });
+            sendError(res, 404, 'Kommentar nicht gefunden');
             return;
         }
         if (!(await ensureCommenter(userId, existing.rows[0].session_id, res))) return;
@@ -197,7 +191,7 @@ commentRoutes.patch('/comments/:id/resolve', async (req: Request, res: Response)
         res.json(updated);
     } catch (err) {
         logger.error({ err, commentId: id }, '[Comments] Fehler beim Auflösen');
-        res.status(500).json({ error: { message: 'Kommentar konnte nicht aufgelöst werden', status: 500 } });
+        sendError(res, 500, 'Kommentar konnte nicht aufgelöst werden');
     }
 });
 
@@ -217,7 +211,7 @@ commentRoutes.patch('/comments/:id/reopen', async (req: Request, res: Response) 
     try {
         const existing = await db.query(`SELECT ${COMMENT_COLS} FROM comments WHERE id = $1`, [id]);
         if (existing.rows.length === 0) {
-            res.status(404).json({ error: { message: 'Kommentar nicht gefunden', status: 404 } });
+            sendError(res, 404, 'Kommentar nicht gefunden');
             return;
         }
         if (!(await ensureCommenter(userId, existing.rows[0].session_id, res))) return;
@@ -236,7 +230,7 @@ commentRoutes.patch('/comments/:id/reopen', async (req: Request, res: Response) 
         res.json(updated);
     } catch (err) {
         logger.error({ err, commentId: id }, '[Comments] Fehler beim Wiederöffnen');
-        res.status(500).json({ error: { message: 'Kommentar konnte nicht wiedergeöffnet werden', status: 500 } });
+        sendError(res, 500, 'Kommentar konnte nicht wiedergeöffnet werden');
     }
 });
 
@@ -261,13 +255,13 @@ commentRoutes.delete('/comments/:id', async (req: Request, res: Response) => {
             `SELECT author_id, session_id FROM comments WHERE id = $1`, [id]
         );
         if (existing.rows.length === 0) {
-            res.status(404).json({ error: { message: 'Kommentar nicht gefunden', status: 404 } });
+            sendError(res, 404, 'Kommentar nicht gefunden');
             return;
         }
 
         // Schritt 2: Prüfen, ob anfragender User Autor des Kommentars ist
         if (existing.rows[0].author_id !== author_id) {
-            res.status(403).json({ error: { message: 'Keine Berechtigung zum Löschen des Kommentars', status: 403 } });
+            sendError(res, 403, 'Keine Berechtigung zum Löschen des Kommentars');
             return;
         }
 
@@ -277,6 +271,6 @@ commentRoutes.delete('/comments/:id', async (req: Request, res: Response) => {
         res.status(204).send();
     } catch (err) {
         logger.error({ err, commentId: id }, '[Comments] Fehler beim Löschen');
-        res.status(500).json({ error: { message: 'Kommentar konnte nicht gelöscht werden', status: 500 } });
+        sendError(res, 500, 'Kommentar konnte nicht gelöscht werden');
     }
 });

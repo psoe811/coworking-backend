@@ -1,6 +1,7 @@
 // M17 — Notification-REST-API: jeder Nutzer sieht und verwaltet NUR seine eigenen Benachrichtigungen.
 // Routen werden in app.ts unter /api eingebunden (req.user wird von authMiddleware gesetzt).
 import { Request, Response, Router } from 'express';
+import { sendError } from '../../utils/http';
 import { logger } from '../../config/logger';
 import { buildDigest, countUnread, getSinceLastVisit, listNotifications, markAllRead, markNotificationRead, markSessionSeen } from './notification.service';
 import { requireSessionMember } from '../../middleware/authorization';
@@ -19,7 +20,7 @@ notificationRoutes.get('/notifications', async (req: Request, res: Response) => 
     res.json(rows);
   } catch (err) {
     logger.error({ err, userId }, '[Notifications] Abrufen fehlgeschlagen');
-    res.status(500).json({ error: { message: 'Benachrichtigungen konnten nicht abgerufen werden', status: 500 } });
+    sendError(res, 500, 'Benachrichtigungen konnten nicht abgerufen werden');
   }
 });
 
@@ -33,7 +34,7 @@ notificationRoutes.get('/notifications/unread-count', async (req: Request, res: 
     res.json({ count: await countUnread(userId) });
   } catch (err) {
     logger.error({ err, userId }, '[Notifications] Zähler fehlgeschlagen');
-    res.status(500).json({ error: { message: 'Zähler konnte nicht ermittelt werden', status: 500 } });
+    sendError(res, 500, 'Zähler konnte nicht ermittelt werden');
   }
 });
 
@@ -47,13 +48,13 @@ notificationRoutes.post('/notifications/:id/read', async (req: Request, res: Res
   try {
     const updated = await markNotificationRead(req.params.id, userId);
     if (!updated) {
-      res.status(404).json({ error: { message: 'Benachrichtigung nicht gefunden', status: 404 } });
+      sendError(res, 404, 'Benachrichtigung nicht gefunden');
       return;
     }
     res.json(updated);
   } catch (err) {
     logger.error({ err, userId }, '[Notifications] Als gelesen markieren fehlgeschlagen');
-    res.status(500).json({ error: { message: 'Benachrichtigung konnte nicht aktualisiert werden', status: 500 } });
+    sendError(res, 500, 'Benachrichtigung konnte nicht aktualisiert werden');
   }
 });
 
@@ -68,7 +69,7 @@ notificationRoutes.post('/notifications/read-all', async (req: Request, res: Res
     res.json({ updated: await markAllRead(userId) });
   } catch (err) {
     logger.error({ err, userId }, '[Notifications] Alle als gelesen markieren fehlgeschlagen');
-    res.status(500).json({ error: { message: 'Benachrichtigungen konnten nicht aktualisiert werden', status: 500 } });
+    sendError(res, 500, 'Benachrichtigungen konnten nicht aktualisiert werden');
   }
 });
 
@@ -84,11 +85,11 @@ notificationRoutes.post('/sessions/:id/seen', requireSessionMember, async (req: 
     res.status(204).send();
   } catch (err) {
     if (typeof err === 'object' && err !== null && 'code' in err && (err as { code: string }).code === '23503') {
-      res.status(404).json({ error: { message: 'Session nicht gefunden', status: 404 } });
+      sendError(res, 404, 'Session nicht gefunden');
       return;
     }
     logger.error({ err, userId }, '[Notifications] markSessionSeen fehlgeschlagen');
-    res.status(500).json({ error: { message: 'Konnte nicht als gesehen markiert werden', status: 500 } });
+    sendError(res, 500, 'Konnte nicht als gesehen markiert werden');
   }
 });
 
@@ -103,7 +104,7 @@ notificationRoutes.get('/sessions/:id/since-last-visit', requireSessionMember, a
     res.json(await getSinceLastVisit(userId, req.params.id));
   } catch (err) {
     logger.error({ err, userId }, '[Notifications] since-last-visit fehlgeschlagen');
-    res.status(500).json({ error: { message: 'Zähler konnte nicht ermittelt werden', status: 500 } });
+    sendError(res, 500, 'Zähler konnte nicht ermittelt werden');
   }
 });
 
@@ -119,6 +120,6 @@ notificationRoutes.get('/notifications/digest', async (req: Request, res: Respon
     res.json(await buildDigest(userId));
   } catch (err) {
     logger.error({ err, userId }, '[Notifications] digest fehlgeschlagen');
-    res.status(500).json({ error: { message: 'Digest konnte nicht erstellt werden', status: 500 } });
+    sendError(res, 500, 'Digest konnte nicht erstellt werden');
   }
 });

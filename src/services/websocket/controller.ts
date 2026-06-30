@@ -15,7 +15,8 @@ import { elements as modelElements, edges as modelEdges } from '../collaboration
 import { recordParticipants } from '../participants/participants.service';
 import { appendChangeLog } from '../changelog/changelog.service';
 import { notifyConflict } from '../notifications/notification.service';
-import { UUID_REGEX } from '../../utils/validation';
+import { isUuid } from '../../utils/validation';
+import { broadcastToSession } from '../../utils/broadcast';
 
 const sessionConnections = new Map<string, Set<WebSocket>>();
 // Verbindung (Yjs-Transaktions-origin) → userId, damit die Awareness den Auslöser einer Änderung kennt.
@@ -247,7 +248,7 @@ export function setupWebSocketServer(server: Server): void {
 
     const sessionId = request.url.replace(/\/sync\/([^?]*).*/, '$1');
 
-    if (!UUID_REGEX.test(sessionId)) {
+    if (!isUuid(sessionId)) {
       logger.warn({ sessionId }, '[WS] Ungültige Session-ID — abgelehnt');
       socket.destroy();
       return;
@@ -416,10 +417,9 @@ export function setupWebSocketServer(server: Server): void {
   });
 }
 
-export function broadcastToSession(sessionId: string, data: unknown): void {
-  redis.publish(`session:${sessionId}:events`, JSON.stringify(data))
-    .catch((err) => logger.error({ err, sessionId }, '[Pub/Sub] Publish Fehler'));
-}
+// broadcastToSession liegt jetzt in utils/broadcast (entkoppelt die Services vom WS-Controller).
+// Re-Export, damit bestehende Importe aus diesem Modul weiter funktionieren.
+export { broadcastToSession };
 
 // Auto-Sicherung des aktuellen geteilten Live-Stands (Text + Modell) in einen benannten Session-
 // Auto-Slot — für Restore/Veröffentlichen, damit beides immer rückholbar ist. Tut nichts, wenn

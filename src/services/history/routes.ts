@@ -1,4 +1,5 @@
 import { Router, Request, Response, NextFunction } from 'express';
+import { sendError } from '../../utils/http';
 import {
     createVersion, getDiff, getHistory, getVersion,
     listByScope, countManual, getVersionById, deleteVersionById, renameVersion,
@@ -6,10 +7,10 @@ import {
     SESSION_MANUAL_LIMIT, PERSONAL_MANUAL_LIMIT, HistoryScope,
 } from './history.service';
 import { requireSessionMember, ensureModelEditor, checkSessionOwner, requireRole } from '../../middleware/authorization';
-import { UUID_REGEX } from '../../utils/validation';
+import { requireUuidParam } from '../../middleware/validateParams';
 import { docs as yjsDocs } from 'y-websocket/bin/utils';
 import { modelOf } from '../collaboration/modelTracker';
-import { broadcastToSession } from '../websocket/controller';
+import { broadcastToSession } from '../../utils/broadcast';
 
 export const historyRoutes = Router();
 
@@ -40,7 +41,7 @@ historyRoutes.get('/sessions/:id/history', requireSessionMember, async (req: Req
         const limit  = req.query.limit  !== undefined ? Number(req.query.limit)  : 50;
         const offset = req.query.offset !== undefined ? Number(req.query.offset) : 0;
         if (Number.isNaN(limit) || Number.isNaN(offset) || limit < 1 || offset < 0 || limit > MAX_LIMIT) {
-            res.status(400).json({ error: { message: `limit muss zwischen 1 und ${MAX_LIMIT} liegen, offset muss ≥ 0 sein`, status: 400 } });
+            sendError(res, 400, `limit muss zwischen 1 und ${MAX_LIMIT} liegen, offset muss ≥ 0 sein`);
             return;
         }
         res.json(await getHistory(sessionId, limit, offset));
@@ -55,7 +56,7 @@ historyRoutes.get('/sessions/:id/history/diff', requireSessionMember, async (req
     const to   = Number(req.query.to);
 
     if (!req.query.from || !req.query.to || Number.isNaN(from) || Number.isNaN(to)) {
-        res.status(400).json({ error: { message: 'from und to müssen gültige Versionsnummern sein', status: 400 } });
+        sendError(res, 400, 'from und to müssen gültige Versionsnummern sein');
         return;
     }
 
@@ -63,7 +64,7 @@ historyRoutes.get('/sessions/:id/history/diff', requireSessionMember, async (req
         const diff = await getDiff(sessionId, from, to);
 
         if (!diff) {
-            res.status(404).json({ error: { message: 'Versionen für Diff nicht gefunden', status: 404 } });
+            sendError(res, 404, 'Versionen für Diff nicht gefunden');
             return;
         }
 
@@ -78,7 +79,7 @@ historyRoutes.get('/sessions/:id/history/:version', requireSessionMember, async 
     const versionNumber = Number(req.params.version);
 
     if (Number.isNaN(versionNumber)) {
-        res.status(400).json({ error: { message: 'Version muss eine gültige Zahl sein', status: 400 } });
+        sendError(res, 400, 'Version muss eine gültige Zahl sein');
         return;
     }
 
@@ -86,7 +87,7 @@ historyRoutes.get('/sessions/:id/history/:version', requireSessionMember, async 
         const version = await getVersion(sessionId, versionNumber);
 
         if (!version) {
-            res.status(404).json({ error: { message: 'Version nicht gefunden', status: 404 } });
+            sendError(res, 404, 'Version nicht gefunden');
             return;
         }
 
@@ -104,14 +105,14 @@ historyRoutes.post('/sessions/:id/history/:version/restore', requireRole('owner'
     const versionNumber = Number(req.params.version);
 
     if (Number.isNaN(versionNumber)) {
-        res.status(400).json({ error: { message: 'Version muss eine gültige Zahl sein', status: 400 } });
+        sendError(res, 400, 'Version muss eine gültige Zahl sein');
         return;
     }
 
     try {
         const target = await getVersion(sessionId, versionNumber);
         if (!target) {
-            res.status(404).json({ error: { message: 'Version nicht gefunden', status: 404 } });
+            sendError(res, 404, 'Version nicht gefunden');
             return;
         }
 
@@ -142,11 +143,11 @@ historyRoutes.post('/sessions/:id/history', requireSessionMember, async (req: Re
     const scope: HistoryScope = req.body.scope === 'personal' ? 'personal' : 'session';
 
     if (content.trim().length === 0) {
-        res.status(400).json({ error: { message: 'content darf nicht leer sein', status: 400 } });
+        sendError(res, 400, 'content darf nicht leer sein');
         return;
     }
     if (name.length === 0) {
-        res.status(400).json({ error: { message: 'name ist ein Pflichtfeld (benannter Stand)', status: 400 } });
+        sendError(res, 400, 'name ist ein Pflichtfeld (benannter Stand)');
         return;
     }
 
@@ -171,7 +172,7 @@ historyRoutes.post('/sessions/:id/history', requireSessionMember, async (req: Re
         const bodyModel = req.body.model_json;
         if (bodyModel !== undefined && bodyModel !== null) {
             if (typeof bodyModel !== 'object' || !Array.isArray(bodyModel.nodes) || !Array.isArray(bodyModel.edges)) {
-                res.status(400).json({ error: { message: 'model_json muss { nodes: [], edges: [] } sein', status: 400 } });
+                sendError(res, 400, 'model_json muss { nodes: [], edges: [] } sein');
                 return;
             }
             opts.modelJson = bodyModel;
@@ -193,33 +194,29 @@ async function ensureCanManageVersion(
     req: Request, res: Response, v: { author_id: string; scope: HistoryScope; kind: string; session_id: string },
 ): Promise<boolean> {
     if (v.kind === 'auto') {
-        res.status(403).json({ error: { message: 'Automatische Stände können nicht manuell verändert werden', status: 403 } });
+        sendError(res, 403, 'Automatische Stände können nicht manuell verändert werden');
         return false;
     }
     const isAuthor = v.author_id === req.user!.id;
     if (v.scope === 'personal') {
         if (!isAuthor) {
-            res.status(403).json({ error: { message: 'Nur der Eigentümer darf seinen persönlichen Stand verwalten', status: 403 } });
+            sendError(res, 403, 'Nur der Eigentümer darf seinen persönlichen Stand verwalten');
             return false;
         }
         return true;
     }
     // session: Autor oder owner
     if (isAuthor || (await checkSessionOwner(req.user!.id, v.session_id))) return true;
-    res.status(403).json({ error: { message: 'Nur der Ersteller oder ein Owner darf diesen Stand verwalten', status: 403 } });
+    sendError(res, 403, 'Nur der Ersteller oder ein Owner darf diesen Stand verwalten');
     return false;
 }
 
-historyRoutes.delete('/history/:versionId', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+historyRoutes.delete('/history/:versionId', requireUuidParam('versionId'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
         const { versionId } = req.params;
-        if (!UUID_REGEX.test(versionId)) {
-            res.status(400).json({ error: { message: 'versionId muss eine gültige UUID sein', status: 400 } });
-            return;
-        }
         const v = await getVersionById(versionId);
         if (!v) {
-            res.status(404).json({ error: { message: 'Stand nicht gefunden', status: 404 } });
+            sendError(res, 404, 'Stand nicht gefunden');
             return;
         }
         if (!(await ensureCanManageVersion(req, res, v))) return;
@@ -230,21 +227,17 @@ historyRoutes.delete('/history/:versionId', async (req: Request, res: Response, 
     }
 });
 
-historyRoutes.patch('/history/:versionId', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+historyRoutes.patch('/history/:versionId', requireUuidParam('versionId'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
         const { versionId } = req.params;
-        if (!UUID_REGEX.test(versionId)) {
-            res.status(400).json({ error: { message: 'versionId muss eine gültige UUID sein', status: 400 } });
-            return;
-        }
         const name: string = typeof req.body.name === 'string' ? req.body.name.trim() : '';
         if (name.length === 0) {
-            res.status(400).json({ error: { message: 'name darf nicht leer sein', status: 400 } });
+            sendError(res, 400, 'name darf nicht leer sein');
             return;
         }
         const v = await getVersionById(versionId);
         if (!v) {
-            res.status(404).json({ error: { message: 'Stand nicht gefunden', status: 404 } });
+            sendError(res, 404, 'Stand nicht gefunden');
             return;
         }
         if (!(await ensureCanManageVersion(req, res, v))) return;
