@@ -4,7 +4,7 @@ import { setupWSConnection, setPersistence, docs as yjsDocs } from 'y-websocket/
 import { redis, subscriber } from '../../config/redis';
 import { db } from '../../config/db';
 import { validateToken } from '../../middleware/auth';
-import { checkSessionMembership, getSessionRole, SessionRole } from '../../middleware/authorization';
+import { checkSessionMembership, getSessionRole, devEnforcesRoles, SessionRole } from '../../middleware/authorization';
 import { setupReadonlyConnection } from './readonly';
 import { logger } from '../../config/logger';
 import * as Y from 'yjs';
@@ -53,6 +53,48 @@ const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let wss: WebSocketServer | null = null;
 
 const DEBOUNCE_MS = 5000;
+
+// ── "Aktuell geladen" — sessionweite Markierung, welche History-Version dem geteilten
+// Live-Canvas gerade entspricht ──────────────────────────────────────────────────────
+// Rein flüchtiger In-Memory-Zustand (wie yjsDocs/saveTimers) — keine Persistenz nötig, nach
+// einem Neustart oder wenn die letzte Verbindung getrennt wird, setzt der nächste
+// Save/Update/Restore die Markierung einfach neu.
+const activeVersionBySession = new Map<string, string | null>();
+
+// Kurzes, gezieltes Unterdrückungsfenster NUR für Restore: das FE schreibt das Zielmodell direkt
+// im Anschluss per eigenem ydoc.transact() ins geteilte Doc. Diese Schreibaktion feuert dieselben
+// Model-Change-Observer (Zeile ~180 unten), die sonst "Live-Canvas hat sich geändert → Markierung
+// löschen" auslösen — ohne dieses Fenster würde Restore seine eigene, gerade gesetzte Markierung
+// im selben Atemzug wieder zunichtemachen. 2s reichen für die Yjs-Update-Relais-Laufzeit deutlich.
+const RESTORE_SUPPRESS_MS = 2_000;
+const restoreSuppressUntil = new Map<string, number>();
+
+export function getActiveVersion(sessionId: string): string | null {
+  return activeVersionBySession.get(sessionId) ?? null;
+}
+
+// Nach erfolgreichem Save/Update/Restore aufrufen: setzt die Markierung UND broadcastet sie an
+// ALLE Tabs (auch den auslösenden) — niemals nur lokal im Frontend setzen, sonst können zwei Tabs
+// wieder unterschiedliche Stände als "aktuell geladen" zeigen (genau der ursprüngliche Bug).
+export function setActiveVersion(sessionId: string, versionId: string | null): void {
+  activeVersionBySession.set(sessionId, versionId);
+  broadcastToSession(sessionId, { type: 'history.active_version', payload: { version_id: versionId } });
+}
+
+// VOR dem Restore-Response aufrufen (siehe history/routes.ts): blendet die durch das gleich
+// folgende Yjs-Write des Ziel-Modells ausgelöste Invalidierung für ein kurzes Fenster aus.
+export function suppressActiveVersionInvalidation(sessionId: string): void {
+  restoreSuppressUntil.set(sessionId, Date.now() + RESTORE_SUPPRESS_MS);
+}
+
+// Wird bei JEDER echten Modell-Mutation aufgerufen (Observer unten). Löscht die Markierung für
+// alle, außer wir befinden uns gerade im kurzen Restore-Unterdrückungsfenster.
+function invalidateActiveVersionOnModelChange(sessionId: string): void {
+  if (activeVersionBySession.get(sessionId) == null) return; // nichts markiert — nichts zu tun
+  const suppressUntil = restoreSuppressUntil.get(sessionId);
+  if (suppressUntil && Date.now() < suppressUntil) return; // eigene Restore-Schreibaktion — ignorieren
+  setActiveVersion(sessionId, null);
+}
 const REDIS_SNAPSHOT_TTL = 60 * 60 * 24; // 24 Stunden
 
 // Präsenzverwaltung (M22): TTL in Sekunden, Heartbeat-Intervall in Millisekunden.
@@ -174,6 +216,14 @@ setPersistence({
       } catch (err) {
         logger.error({ err, sessionId }, '[Awareness] model-observe Fehler (ignoriert)');
       }
+      // "Aktuell geladen" invalidieren: jede echte Modell-Mutation bedeutet, dass der Live-Canvas
+      // (außerhalb des kurzen Restore-Unterdrückungsfensters) nicht mehr exakt der zuletzt
+      // markierten Version entspricht. Eigener try/catch: darf Sync/Save nie stören.
+      try {
+        invalidateActiveVersionOnModelChange(sessionId);
+      } catch (err) {
+        logger.error({ err, sessionId }, '[History] active-version Invalidierung Fehler (ignoriert)');
+      }
     };
     // Basis-Stand setzen, damit bereits geladene Knoten/Kanten nicht als „neu" gemeldet werden.
     seedModel(sessionId, modelOf(ydoc));
@@ -231,6 +281,12 @@ setPersistence({
     } catch (err) {
       logger.error({ err, sessionId }, '[M7] Auto-Stand Fehler');
     }
+
+    // "Aktuell geladen" ist reiner Live-Zustand der laufenden ydoc-Instanz — beim Wegräumen der
+    // letzten Verbindung mit aufräumen, statt einen möglicherweise nicht mehr zutreffenden Stand
+    // über einen Reconnect hinweg mitzuschleppen. Der nächste Save/Update/Restore setzt neu.
+    activeVersionBySession.delete(sessionId);
+    restoreSuppressUntil.delete(sessionId);
   },
 });
 
@@ -299,6 +355,25 @@ export function setupWebSocketServer(server: Server): void {
         socket.destroy();
         return;
       }
+    } else if (devEnforcesRoles()) {
+      // Dev-only Gegenstück zum Token-Zweig oben: erlaubt lokales Multi-Rollen-Testen ohne
+      // echten Auth-Service. Browser-WebSockets können keine Custom-Header setzen, daher hier
+      // ein Query-Param statt des X-Dev-User-Id-Headers (REST-Pfad, siehe middleware/auth.ts).
+      const urlParams = new URL(request.url, 'http://localhost');
+      const userId = urlParams.searchParams.get('devUser') || 'dev-user';
+      (request as typeof request & { authUserId?: string }).authUserId = userId;
+      try {
+        if (!await checkSessionMembership(userId, sessionId)) {
+          logger.warn({ sessionId, userId }, '[WS] Dev-Rollen-Test: Kein Mitglied — abgelehnt');
+          socket.destroy();
+          return;
+        }
+        (request as typeof request & { sessionRole?: SessionRole }).sessionRole =
+          (await getSessionRole(userId, sessionId)) ?? undefined;
+      } catch {
+        socket.destroy();
+        return;
+      }
     }
 
     // Session-ID einmal extrahiert — für den connection-Handler weitergeben
@@ -349,10 +424,16 @@ export function setupWebSocketServer(server: Server): void {
     }, HEARTBEAT_INTERVAL);
 
     // N1 (Rollen): Editierrecht bestimmen und dem Client mitteilen (FE schaltet Editor read-only).
-    // Dev-Modus (kein AUTH_SERVICE_URL): immer volle Rechte.
+    // Dev-Modus (kein AUTH_SERVICE_URL, kein DEV_ENFORCE_ROLES): immer volle Rechte.
     const role = (request as typeof request & { sessionRole?: SessionRole }).sessionRole;
-    const canEdit = !process.env.AUTH_SERVICE_URL || role === 'owner' || role === 'member';
-    ws.send(JSON.stringify({ type: 'session.role', payload: { role: role ?? 'owner', can_edit: canEdit } }));
+    const canEdit = (!process.env.AUTH_SERVICE_URL && !devEnforcesRoles()) || role === 'owner' || role === 'member';
+    // active_version_id: Initialwert für neu (bzw. wieder-)verbindende Tabs, damit sie sofort
+    // dieselbe "Aktuell geladen"-Markierung sehen wie alle anderen, statt erst auf das nächste
+    // history.active_version-Broadcast warten zu müssen.
+    ws.send(JSON.stringify({
+      type: 'session.role',
+      payload: { role: role ?? 'owner', can_edit: canEdit, active_version_id: getActiveVersion(sessionId) },
+    }));
 
     if (canEdit) {
       setupWSConnection(ws, request, { docName: sessionId, gc: true });
@@ -409,6 +490,18 @@ export function setupWebSocketServer(server: Server): void {
 export function broadcastToSession(sessionId: string, data: unknown): void {
   redis.publish(`session:${sessionId}:events`, JSON.stringify(data))
     .catch((err) => logger.error({ err, sessionId }, '[Pub/Sub] Publish Fehler'));
+}
+
+// Rolle/Mitgliedschaft wird nur einmal beim WS-Connect aufgelöst (sessionRole am Upgrade-Request).
+// Ändert der Owner die Rolle eines bereits verbundenen Mitglieds (oder entfernt es), merkt die
+// offene Verbindung das nicht von selbst — deshalb hier hart trennen, damit der Client automatisch
+// neu verbindet und dabei die aktuelle Rolle/Mitgliedschaft frisch auflöst.
+export function disconnectUserFromSession(sessionId: string, userId: string): void {
+  const conns = sessionConnections.get(sessionId);
+  if (!conns) return;
+  for (const ws of conns) {
+    if (connUsers.get(ws) === userId) ws.close(4001, 'role-changed');
+  }
 }
 
 // Auto-Sicherung des aktuellen geteilten Live-Stands (Text + Modell) in einen benannten Session-

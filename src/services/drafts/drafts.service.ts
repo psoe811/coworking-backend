@@ -7,10 +7,11 @@ export interface SessionDraft {
   user_id: string;
   content: string;
   model_json: unknown | null;
+  base_snapshot: unknown | null;
   updated_at: string;
 }
 
-const DRAFT_COLS = 'session_id, user_id, content, model_json, updated_at';
+const DRAFT_COLS = 'session_id, user_id, content, model_json, base_snapshot, updated_at';
 
 export interface PlainModelJson { nodes?: unknown[]; edges?: unknown[] }
 
@@ -19,15 +20,31 @@ export async function upsertDraft(
   userId: string,
   content: string,
   modelJson: PlainModelJson | null,
+  baseSnapshot?: PlainModelJson | null,
 ): Promise<SessionDraft> {
   const model = modelJson ? JSON.stringify(modelJson) : null;
+  // base_snapshot nur überschreiben, wenn explizit mitgeschickt (undefined = FE hat sich seit dem
+  // letzten Save nicht neu synchronisiert → bestehenden Wert unangetastet lassen).
+  if (baseSnapshot === undefined) {
+    const { rows } = await db.query(
+      `INSERT INTO session_drafts (session_id, user_id, content, model_json, updated_at)
+       VALUES ($1, $2, $3, $4::jsonb, NOW())
+       ON CONFLICT (session_id, user_id)
+       DO UPDATE SET content = EXCLUDED.content, model_json = EXCLUDED.model_json, updated_at = NOW()
+       RETURNING ${DRAFT_COLS}`,
+      [sessionId, userId, content ?? '', model],
+    );
+    return rows[0];
+  }
+  const base = baseSnapshot ? JSON.stringify(baseSnapshot) : null;
   const { rows } = await db.query(
-    `INSERT INTO session_drafts (session_id, user_id, content, model_json, updated_at)
-     VALUES ($1, $2, $3, $4::jsonb, NOW())
+    `INSERT INTO session_drafts (session_id, user_id, content, model_json, base_snapshot, updated_at)
+     VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, NOW())
      ON CONFLICT (session_id, user_id)
-     DO UPDATE SET content = EXCLUDED.content, model_json = EXCLUDED.model_json, updated_at = NOW()
+     DO UPDATE SET content = EXCLUDED.content, model_json = EXCLUDED.model_json,
+                    base_snapshot = EXCLUDED.base_snapshot, updated_at = NOW()
      RETURNING ${DRAFT_COLS}`,
-    [sessionId, userId, content ?? '', model],
+    [sessionId, userId, content ?? '', model, base],
   );
   return rows[0];
 }

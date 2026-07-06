@@ -43,9 +43,15 @@ reviewRoutes.post('/reviews', async (req: Request, res: Response, next: NextFunc
 
         const created = await createReview(sessionId, requesterId, versionId, aud, list);
         const review = await getReview(created.id);
-        broadcastToSession(sessionId, { type: 'review.created', payload: review });
+        // Flaches version_number zusätzlich zum verschachtelten version-Objekt mitgeben — die
+        // Liste GET /sessions/:id/reviews liefert version_number bereits flach (Frontend prüft
+        // im Template darauf, um den Vorschau-Bereich anzuzeigen). Ohne das blieb dieser Bereich
+        // sowohl beim Anfragenden (optimistischer lokaler Push) als auch bei anderen (WS-Broadcast)
+        // leer, bis der nächste periodische Reviews-Poll die Liste in der richtigen Form nachlud.
+        const payload = { ...review, version_number: review?.version?.version_number ?? null };
+        broadcastToSession(sessionId, { type: 'review.created', payload });
         void notifyReviewCreated(created, list);
-        res.status(201).json(review);
+        res.status(201).json(payload);
     } catch (err) {
         if (typeof err === 'object' && err !== null && 'code' in err && (err as { code: string }).code === '23503') {
             res.status(404).json({ error: { message: 'Session nicht gefunden', status: 404 } });

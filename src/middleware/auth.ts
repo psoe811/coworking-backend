@@ -69,7 +69,12 @@ export const authMiddleware = async (
   const serviceUrl = process.env.AUTH_SERVICE_URL;
 
   if (!serviceUrl) {
-    req.user = DEV_USER;
+    // Dev-only: erlaubt lokal mehrere unterscheidbare Test-Identitäten zu simulieren
+    // (z.B. für echtes Multi-Rollen-Testen), ohne dass ein echter Auth-Service läuft.
+    // Ohne Header identisches Verhalten wie zuvor (immer DEV_USER). Greift NIE wenn
+    // AUTH_SERVICE_URL gesetzt ist (Produktion), da dieser Zweig dann gar nicht läuft.
+    const devUserId = req.header('X-Dev-User-Id');
+    req.user = devUserId ? { id: devUserId, name: devUserId } : DEV_USER;
     return next();
   }
 

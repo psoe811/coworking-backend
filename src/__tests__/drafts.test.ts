@@ -3,20 +3,42 @@ import request from 'supertest';
 import { redis } from '../config/redis';
 import { db } from '../config/db';
 
-jest.mock('../config/db', () => ({ db: { query: jest.fn(), connect: jest.fn() }, connectDB: jest.fn() }));
+const SID = '11111111-1111-1111-1111-111111111111';
+
+// Transaktionsfähiger Fake-Client (BEGIN/…/COMMIT/ROLLBACK + release) — wird vom neuen
+// buildPreSnapshot()/upsertAutoVersion()-Pfad beim Veröffentlichen gebraucht (Auto-Sicherung
+// des Live-Stands vor dem Publish).
+jest.mock('../config/db', () => ({
+  db: {
+    query: jest.fn(),
+    connect: jest.fn().mockResolvedValue({ query: jest.fn().mockResolvedValue({ rows: [] }), release: jest.fn() }),
+  },
+  connectDB: jest.fn(),
+}));
 jest.mock('../config/redis', () => ({
   redis: { publish: jest.fn().mockResolvedValue(1), set: jest.fn(), del: jest.fn(), getBuffer: jest.fn().mockResolvedValue(null) },
   connectRedis: jest.fn().mockResolvedValue(undefined),
   subscriber: { subscribe: jest.fn(), on: jest.fn(), unsubscribe: jest.fn() },
 }));
-jest.mock('y-websocket/bin/utils', () => ({ setupWSConnection: jest.fn(), setPersistence: jest.fn(), docs: new Map() }));
+// publish() schreibt jetzt direkt ins live Y.Doc — braucht einen echten Y.Doc-Eintrag,
+// damit yjsDocs.get(sessionId) nicht undefined liefert (sonst 409 "Sitzung nicht aktiv").
+jest.mock('y-websocket/bin/utils', () => ({
+  setupWSConnection: jest.fn(),
+  setPersistence: jest.fn(),
+  docs: new Map([['11111111-1111-1111-1111-111111111111', new (require('yjs').Doc)()]]),
+}));
 
 import { app } from '../app';
+import { docs as yjsDocs } from 'y-websocket/bin/utils';
 
-const SID = '11111111-1111-1111-1111-111111111111';
 const DRAFT = { session_id: SID, user_id: 'dev-user', content: 'SELECT 1', model_json: { nodes: [{ id: 't1' }], edges: [] }, updated_at: 't' };
 
-beforeEach(() => jest.clearAllMocks());
+beforeEach(() => {
+  jest.clearAllMocks();
+  // Frischer, leerer Y.Doc pro Test — sonst würden Publish-Tests sich gegenseitig über den
+  // gemeinsamen (modulweiten) Fake-Y.Doc-Eintrag beeinflussen (Reihenfolge-Abhängigkeit).
+  yjsDocs.set(SID, new (require('yjs').Doc)());
+});
 
 describe('Privates Arbeitsmodell — Entwurf', () => {
   it('GET /sessions/:id/draft → eigener Entwurf', async () => {
@@ -57,7 +79,9 @@ describe('Privates Arbeitsmodell — Entwurf', () => {
     const res = await request(app).post(`/api/sessions/${SID}/draft/publish`).send({ mode: 'merge' });
     expect(res.status).toBe(200);
     expect(res.body.mode).toBe('merge');
-    expect(res.body.model_json).toEqual({ nodes: [{ id: 't1' }], edges: [] });
+    // model_json ist bewusst nicht Teil der Response — das Backend schreibt den Entwurf direkt
+    // ins geteilte Y.Doc, der normale Yjs-Sync-Pfad bringt den Stand an alle Clients zurück
+    // (siehe SidebarSync.vue publishDraft()).
     expect(redis.publish as jest.Mock).toHaveBeenCalledWith(
       `session:${SID}:events`, expect.stringContaining('draft.published'),
     );

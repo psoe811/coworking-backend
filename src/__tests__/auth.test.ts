@@ -7,7 +7,14 @@ import { authMiddleware } from '../middleware/auth';
 // ── Hilfsfunktionen ───────────────────────────────────────────────────────────
 
 function makeReq(headers: Record<string, string> = {}): Request {
-  return { headers } as unknown as Request;
+  // header() liest case-insensitiv wie Express' echtes Request.header() — die Middleware nutzt
+  // das jetzt für den optionalen X-Dev-User-Id-Header (Multi-Identität im Fallback-Modus).
+  const lower: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) lower[k.toLowerCase()] = v;
+  return {
+    headers,
+    header: (name: string) => lower[name.toLowerCase()],
+  } as unknown as Request;
 }
 
 function makeRes(): Response {

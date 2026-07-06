@@ -19,9 +19,10 @@ type Version = {
     kind: HistoryKind;
     model_json: unknown | null;   // {nodes, edges} (M11) oder null = reine Textversion
     created_at: Date;
+    updated_at: Date;
 };
 
-const VERSION_COLS = 'id, session_id, version_number, content, author_id, name, scope, kind, model_json, created_at';
+const VERSION_COLS = 'id, session_id, version_number, content, author_id, name, scope, kind, model_json, created_at, updated_at';
 
 function rowToVersion(row: Record<string, unknown>): Version {
     return {
@@ -35,6 +36,7 @@ function rowToVersion(row: Record<string, unknown>): Version {
         kind:           (row.kind as HistoryKind) ?? 'manual',
         model_json:     row.model_json ?? null,
         created_at:     row.created_at as Date,
+        updated_at:     row.updated_at as Date,
     };
 }
 
@@ -169,6 +171,33 @@ export async function renameVersion(id: string, name: string): Promise<Version |
     const { rows } = await db.query(
         `UPDATE history SET name = $2 WHERE id = $1 RETURNING ${VERSION_COLS}`,
         [id, name]
+    );
+    return rows[0] ? rowToVersion(rows[0]) : undefined;
+}
+
+export interface UpdateVersionOpts {
+    name?: string;
+    content?: string;
+    modelJson?: PlainModelJson | null;
+    // Unterscheidet "model_json nicht mitgeschickt" (Feld unverändert lassen) von
+    // "model_json bewusst auf null gesetzt" (Stand wird zur reinen Textversion).
+    hasModelJson: boolean;
+}
+
+// Echtes In-Place-Update eines bestehenden Stands: dieselbe id/version_number bleiben erhalten,
+// eine einzige atomare UPDATE-Query — kein Delete+Insert. Schlägt die Query fehl, bleibt die
+// alte Zeile unverändert (kein Datenverlust). Ersetzt den Delete+Recreate-Workaround im Frontend.
+export async function updateVersion(id: string, opts: UpdateVersionOpts): Promise<Version | undefined> {
+    const model = opts.hasModelJson ? modelParam(opts.modelJson) : null;
+    const { rows } = await db.query(
+        `UPDATE history
+         SET name       = COALESCE($2, name),
+             content    = COALESCE($3, content),
+             model_json = CASE WHEN $4 THEN $5::jsonb ELSE model_json END,
+             updated_at = NOW()
+         WHERE id = $1
+         RETURNING ${VERSION_COLS}`,
+        [id, opts.name ?? null, opts.content ?? null, opts.hasModelJson, model]
     );
     return rows[0] ? rowToVersion(rows[0]) : undefined;
 }

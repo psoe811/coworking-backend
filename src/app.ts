@@ -78,7 +78,7 @@ app.use(healthRoutes);
 // WebSocket-Traffic (Tippen, Sync) zählt nicht — nur explizite HTTP-Calls.
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 200,
+  max: process.env.NODE_ENV === 'development' ? 2000 : 200,
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: { message: 'Zu viele Anfragen — bitte in 15 Minuten erneut versuchen.', status: 429 } },
