@@ -28,12 +28,13 @@ import { httpMetrics } from './middleware/httpMetrics';
 
 export const app = express();
 
-// ── Statische Test-UI (nur in Entwicklung, VOR Helmet) ───────────────────────
-// Muss VOR app.use(helmet()) stehen — sonst setzt Helmet einen CSP-Header der
-// externe ESM-Imports von https://esm.sh/ blockiert und alle Buttons lahmlegt.
-// Ausgeliefert unter /ui/ → http://localhost:3000/ui/volltest.html
+// ── Statische Dev-UIs (nur in Entwicklung) ───────────────────────────────────
+// /ui/ → Test-UI (volltest.html);  / → public/ (M10 SQL-Playground, z. B. playground.html).
+// Im Dev ist Helmets CSP ohnehin aus (siehe helmet() unten), daher laden externe
+// ESM-Imports von https://esm.sh/. In Produktion werden diese Routen nicht registriert.
 if (process.env.NODE_ENV !== 'production') {
   app.use('/ui', express.static(path.join(__dirname, '../test')));
+  app.use(express.static(path.join(__dirname, '..', 'public')));
 }
 
 // ── Middleware ────────────────────────────────────────────────────────────────
@@ -41,7 +42,11 @@ if (process.env.NODE_ENV !== 'production') {
 
 // Sicherheits-Header: X-Frame-Options, X-Content-Type-Options, HSTS u.a.
 // Muss als erstes stehen damit alle Antworten — auch Fehler — die Header tragen.
-app.use(helmet());
+// M10: CSP nur im Dev abschalten, damit der SQL-Playground externe ESM-Imports
+// (esm.sh) laden kann. In Produktion bleibt die volle Helmet-CSP aktiv.
+app.use(helmet({
+  contentSecurityPolicy: process.env.NODE_ENV === 'production' ? undefined : false,
+}));
 
 // CORS: erlaubt Anfragen aus dem Browser (andere Domain/Port).
 // Ohne diesen Header blockiert der Browser die Antwort aus Sicherheitsgründen.

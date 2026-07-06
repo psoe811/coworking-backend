@@ -20,8 +20,11 @@ export type SessionRole = 'owner' | 'member' | 'commentator' | 'spectator';
 export const MODEL = { elements: 'elements', edges: 'edges' } as const;
 // ydoc.getMap('elements'): Y.Map<nodeId, Y.Map<field,value>>
 // ydoc.getArray('edges'):  Y.Array<Y.Map<field,value>>
-export interface ModelNode { id: string; type: string; label: string; x: number; y: number; [extra: string]: unknown }
-export interface ModelEdge { id: string; from: string; to: string; label?: string; [extra: string]: unknown }
+// style = MaxGraph-Style-String (z. B. "rounded=1;fillColor=#dae8fc"). MUSS beim Schreiben ans Modell
+// gehängt werden, sonst gehen Farben/Formen verloren. Beliebige weitere Felder via [extra] erlaubt.
+// width/height = Zellgröße — beim Resize mitgeben, sonst synct die Größenänderung nicht.
+export interface ModelNode { id: string; type: string; label: string; x: number; y: number; width?: number; height?: number; style?: string; [extra: string]: unknown }
+export interface ModelEdge { id: string; from: string; to: string; label?: string; style?: string; [extra: string]: unknown }
 export interface PlainModel { nodes: ModelNode[]; edges: ModelEdge[] }
 
 // ── Telepointer-Awareness-State (jeder Client setzt seinen lokal) ──────────────

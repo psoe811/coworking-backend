@@ -26,7 +26,10 @@ export interface ModelNode {
   label: string;
   x: number;
   y: number;
-  // color?: string;   // ← Beispiel: diese Zeile einkommentieren = neues Feld, sonst nichts zu tun.
+  width?: number;  // Zellgröße — beim Resize mitgeben, sonst synct die Größenänderung nicht (s. Schicht-2/M11).
+  height?: number; // Zellgröße — siehe width.
+  style?: string; // MaxGraph-Style-String (Farben/Formen) — beim Schreiben mitgeben, sonst gehen Styles verloren.
+  // color?: string;   // ← Beispiel: weitere Felder einfach ergänzen, die Helfer kopieren generisch.
 }
 
 export interface ModelEdge {
@@ -34,6 +37,7 @@ export interface ModelEdge {
   from: string;   // ModelNode.id
   to: string;     // ModelNode.id
   label?: string;
+  style?: string; // MaxGraph-Style-String der Kante.
 }
 
 // ── Zugriff auf die geteilten Typen ───────────────────────────────────────────
