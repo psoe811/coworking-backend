@@ -15,12 +15,13 @@ jest.mock('../services/reviews/review.service', () => ({
   isAssignee:    jest.fn(),
   addFeedback:   jest.fn(),
   closeReview:   jest.fn(),
+  claimReview:   jest.fn(),
 }));
 
 import { app } from '../app';
 import { db } from '../config/db';
 import { broadcastToSession } from '../services/websocket/controller';
-import { createReview, getReview, getReviewMeta, isAssignee, addFeedback, closeReview } from '../services/reviews/review.service';
+import { createReview, getReview, getReviewMeta, isAssignee, addFeedback, closeReview, claimReview } from '../services/reviews/review.service';
 
 const SID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 const VID = '11111111-2222-3333-4444-555555555555';
@@ -36,7 +37,7 @@ const AGG = {
 beforeEach(() => {
   // mockReset (nicht nur clear) — leert auch die mockResolvedValueOnce-Queues, damit
   // nicht-konsumierte Werte (z. B. bei 400-Pfaden vor dem Service-Aufruf) nicht überlaufen.
-  [createReview, getReview, getReviewMeta, isAssignee, addFeedback, closeReview, db.query, broadcastToSession]
+  [createReview, getReview, getReviewMeta, isAssignee, addFeedback, closeReview, claimReview, db.query, broadcastToSession]
     .forEach((f) => (f as jest.Mock).mockReset());
 });
 
@@ -125,6 +126,26 @@ describe('POST /api/reviews/:id/close', () => {
     expect(res.status).toBe(200);
     expect(res.body.status).toBe('abgeschlossen');
     expect(broadcastToSession).toHaveBeenCalledWith(SID, expect.objectContaining({ type: 'review.closed' }));
+  });
+});
+
+describe('POST /api/reviews/:id/claim — Review übernehmen (Self-Assign)', () => {
+  it('200 + trägt den Aufrufer als Assignee ein + Broadcast review.claimed', async () => {
+    (getReviewMeta as jest.Mock).mockResolvedValueOnce({ id: RID, session_id: SID, audience: 'all' });
+    (claimReview as jest.Mock).mockResolvedValueOnce({ ...AGG, assignees: ['dev-user'] });
+
+    const res = await request(app).post(`/api/reviews/${RID}/claim`).send({});
+    expect(res.status).toBe(200);
+    expect(claimReview).toHaveBeenCalledWith(RID, 'dev-user');
+    expect(res.body.assignees).toContain('dev-user');
+    expect(broadcastToSession).toHaveBeenCalledWith(SID, expect.objectContaining({ type: 'review.claimed' }));
+  });
+
+  it('404 wenn Review nicht existiert', async () => {
+    (getReviewMeta as jest.Mock).mockResolvedValueOnce(null);
+    const res = await request(app).post(`/api/reviews/${RID}/claim`).send({});
+    expect(res.status).toBe(404);
+    expect(claimReview).not.toHaveBeenCalled();
   });
 });
 

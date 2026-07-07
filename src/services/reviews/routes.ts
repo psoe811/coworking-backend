@@ -1,5 +1,5 @@
 import { Router, Request, Response, NextFunction } from 'express';
-import { addFeedback, createReview, getReview, getReviewMeta, isAssignee, closeReview, ReviewAudience, Verdict } from './review.service';
+import { addFeedback, createReview, getReview, getReviewMeta, isAssignee, closeReview, claimReview, ReviewAudience, Verdict } from './review.service';
 import { broadcastToSession } from '../websocket/controller';
 import { notifyReviewCreated, notifyReviewFeedback } from '../notifications/notification.service';
 import { UUID_REGEX } from '../../utils/validation';
@@ -91,6 +91,29 @@ reviewRoutes.post('/reviews/:id/feedback', async (req: Request, res: Response, n
         const review = await addFeedback(id, authorId, feedback, verdict ?? null);
         broadcastToSession(meta.session_id, { type: 'review.feedback_added', payload: review });
         void notifyReviewFeedback({ id, session_id: meta.session_id, requester_id: meta.requester_id }, authorId);
+        res.json(review);
+    } catch (err) {
+        next(err);
+    }
+});
+
+// POST /reviews/:id/claim — ein Reviewer (owner/member) "übernimmt" das Review, indem er sich
+// selbst als Assignee einträgt (Multi-Reviewer-konform, KEIN reviewer_id). Idempotent.
+reviewRoutes.post('/reviews/:id/claim', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+        const { id } = req.params;
+        const userId = req.user!.id;
+
+        const meta = await getReviewMeta(id);
+        if (!meta) {
+            res.status(404).json({ error: { message: 'Review nicht gefunden', status: 404 } });
+            return;
+        }
+        // Nur owner/member nehmen an Peer Reviews teil.
+        if (!(await ensureReviewer(userId, meta.session_id, res))) return;
+
+        const review = await claimReview(id, userId);
+        broadcastToSession(meta.session_id, { type: 'review.claimed', payload: review });
         res.json(review);
     } catch (err) {
         next(err);
