@@ -61,6 +61,17 @@ export async function isAssignee(reviewId: string, userId: string): Promise<bool
     return rows.length > 0;
 }
 
+// Claim ("Übernehmen"): der anfragende Reviewer trägt SICH SELBST als Assignee ein —
+// Multi-Reviewer-konform (KEIN reviewer_id, 027-Redesign bleibt intakt). Idempotent
+// (ON CONFLICT DO NOTHING); danach das aggregierte Review zurückgeben.
+export async function claimReview(reviewId: string, userId: string) {
+    await db.query(
+        'INSERT INTO review_assignees (review_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+        [reviewId, userId],
+    );
+    return getReview(reviewId);
+}
+
 // ── Batch-Lader (kein N+1) — für die Reviews-LISTE: alle Feedbacks/Assignees mehrerer Reviews
 //    in EINER Abfrage holen und nach review_id gruppieren. ───────────────────────────────────
 export interface FeedbackEntry { author_id: string; feedback: string; verdict: Verdict | null; created_at: unknown }

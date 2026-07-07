@@ -28,7 +28,7 @@ export const commentRoutes = Router();
  */
 commentRoutes.post('/sessions/:id/comments', requireComment, async (req: Request, res: Response) => {
     const { id } = req.params;
-    const { content, position, parent_id, review_id } = req.body;
+    const { content, position, parent_id, review_id, node_id } = req.body;
     const author_id = req.user!.id;
 
     if (!content || typeof content !== 'string' || content.trim().length === 0) {
@@ -48,6 +48,12 @@ commentRoutes.post('/sessions/:id/comments', requireComment, async (req: Request
             sendError(res, 400, 'position muss { line: number, character: number } mit ganzen Zahlen ≥ 0 sein');
             return;
         }
+    }
+
+    // node_id ist optional — wenn angegeben muss es ein String sein.
+    if (node_id !== undefined && node_id !== null && typeof node_id !== 'string') {
+        res.status(400).json({ error: { message: 'node_id muss ein String sein', status: 400 } });
+        return;
     }
 
     // parent_id ist optional — wenn angegeben muss es eine gültige UUID sein.
@@ -87,10 +93,10 @@ commentRoutes.post('/sessions/:id/comments', requireComment, async (req: Request
         }
 
         const result = await db.query(
-            `INSERT INTO comments (session_id, author_id, content, position, parent_id, review_id)
-            VALUES ($1, $2, $3, $4, $5, $6)
+            `INSERT INTO comments (session_id, author_id, content, position, parent_id, review_id, node_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
             RETURNING ${COMMENT_COLS}`,
-            [id, author_id, content, position ?? null, parent_id ?? null, review_id ?? null]
+            [id, author_id, content, position ?? null, parent_id ?? null, review_id ?? null, node_id ?? null]
         );
 
         const newComment = result.rows[0];

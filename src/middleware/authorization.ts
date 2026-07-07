@@ -32,9 +32,15 @@ export const requireSessionMember: RequestHandler = async (req: Request, res: Re
 // re-exportiert, damit bestehende Importe aus diesem Modul weiter funktionieren. ──
 export type { SessionRole };
 
-// Rolle des Nutzers in der Session (oder null). Dev-Modus (kein AUTH_SERVICE_URL): 'owner' (volle Rechte).
+// Dev-Modus (kein AUTH_SERVICE_URL) prüft normalerweise nicht wirklich — 'owner' für alle (volle Rechte).
+// Opt-in DEV_ENFORCE_ROLES=true schaltet das für lokales Multi-Rollen-Testen ab (z.B. Konflikt-Dialog
+// mit echten owner/member-Accounts): dann zählt die echte session_members-Tabelle, wie in Produktion.
+export const devEnforcesRoles = () => process.env.DEV_ENFORCE_ROLES === 'true';
+
+// Rolle des Nutzers in der Session (oder null). Dev-Modus (kein AUTH_SERVICE_URL): 'owner' (volle Rechte),
+// außer DEV_ENFORCE_ROLES=true ist gesetzt.
 export async function getSessionRole(userId: string, sessionId: string): Promise<SessionRole | null> {
-  if (!process.env.AUTH_SERVICE_URL) return 'owner';
+  if (!process.env.AUTH_SERVICE_URL && !devEnforcesRoles()) return 'owner';
   const { rows } = await db.query(
     'SELECT role FROM session_members WHERE session_id = $1 AND user_id = $2',
     [sessionId, userId]
@@ -61,7 +67,7 @@ export const canSeeInternal = (role: SessionRole | null): boolean =>
 export function requireRole(...allowed: SessionRole[]): RequestHandler {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      if (!process.env.AUTH_SERVICE_URL) { next(); return; }
+      if (!process.env.AUTH_SERVICE_URL && !devEnforcesRoles()) { next(); return; }
       const role = await getSessionRole(req.user!.id, req.params.id);
       if (!role) {
         res.status(403).json({ error: { message: 'Kein Mitglied dieser Session', status: 403 } });

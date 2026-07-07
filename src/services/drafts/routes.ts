@@ -1,13 +1,51 @@
 // Privates Arbeitsmodell (Entwurf) — REST. Routen werden in app.ts unter /api eingebunden.
 // CRUD: nur der eigene Entwurf (über req.user.id gekeyt). Veröffentlichen: merge=Editor, replace=owner.
 import { Router, Request, Response, NextFunction } from 'express';
+import * as Y from 'yjs';
+import { docs as yjsDocs } from 'y-websocket/bin/utils';
 import { sendError } from '../../utils/http';
 import { requireSessionMember, ensureModelEditor, checkSessionOwner } from '../../middleware/authorization';
 import { upsertDraft, getDraft, deleteDraft } from './drafts.service';
 import { buildPreSnapshot } from '../websocket/controller';
 import { broadcastToSession } from '../../utils/broadcast';
+import { elements, edges, toPlainModel } from '../collaboration/model.types';
 
 export const draftRoutes = Router();
+
+type PlainField = Record<string, unknown> & { id?: unknown };
+type PlainModel = { nodes?: PlainField[]; edges?: PlainField[] };
+
+// Deterministische String-Repräsentation eines Modells (Elemente nach ID sortiert, Felder nach
+// Schlüssel sortiert) — unabhängig von Einfüge-/Iterationsreihenfolge (Yjs-Map, JSONB, Canvas-
+// Array liefern die nicht garantiert gleich). Für den reinen "hat sich überhaupt was geändert"-
+// Vergleich beim Publish-Gate.
+function canonicalize(model: PlainModel | null | undefined): string {
+  const norm = (arr: PlainField[] | undefined) =>
+    (arr ?? [])
+      .filter((x) => x?.id != null)
+      .map((x) => Object.keys(x).sort().reduce((acc, k) => { acc[k] = x[k]; return acc; }, {} as PlainField))
+      .sort((a, b) => String(a.id).localeCompare(String(b.id)));
+  return JSON.stringify({ nodes: norm(model?.nodes), edges: norm(model?.edges) });
+}
+
+// Liefert aus `current` nur die Elemente, die es in `base` nicht gibt oder die sich gegenüber
+// `base` (per ID) in mindestens einem Feld unterscheiden. Das ist der eigentliche Merge-Kern:
+// nur wirklich selbst Verändertes wird geschrieben — unverändert mitgeschlepptes bleibt außen vor,
+// damit es fremde, zwischenzeitliche Änderungen am selben Element nicht überschreibt.
+function diffChanged(base: PlainField[] | undefined, current: PlainField[] | undefined): PlainField[] {
+  const baseById = new Map((base ?? []).filter((x) => x?.id != null).map((x) => [String(x.id), x]));
+  return (current ?? []).filter((item) => {
+    if (item?.id == null) return false;
+    const b = baseById.get(String(item.id));
+    if (!b) return true; // neu (gab's in der Basis noch nicht)
+    const keys = new Set([...Object.keys(b), ...Object.keys(item)]);
+    for (const k of keys) {
+      if (k === 'id') continue;
+      if (JSON.stringify(b[k]) !== JSON.stringify(item[k])) return true; // verändert
+    }
+    return false; // identisch zur Basis → unverändert mitgeschleppt, nicht schreiben
+  });
+}
 
 // GET /sessions/:id/draft — meinen Entwurf laden (oder leer).
 draftRoutes.get('/sessions/:id/draft', requireSessionMember, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -20,14 +58,18 @@ draftRoutes.get('/sessions/:id/draft', requireSessionMember, async (req: Request
 });
 
 // PUT /sessions/:id/draft — meinen Entwurf upserten (FE gedrosselt).
+// base_snapshot (optional): der gemeinsame Stand, auf dem der Entwurf gerade aufbaut (vom FE beim
+// Wechsel nach Privat bzw. bei "Gemeinsamen Stand übernehmen" mitgeschickt) — Grundlage für den
+// Merge-Diff und die Aktualitätsprüfung beim Veröffentlichen. Fehlt das Feld im Body, bleibt der
+// zuletzt gespeicherte Wert unangetastet (reines Content-Update, z. B. Auto-Save während der Arbeit).
 draftRoutes.put('/sessions/:id/draft', requireSessionMember, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
-    const { content, model_json } = req.body;
+    const { content, model_json, base_snapshot } = req.body;
     if (content !== undefined && typeof content !== 'string') {
       sendError(res, 400, 'content muss ein String sein');
       return;
     }
-    const draft = await upsertDraft(req.params.id, req.user!.id, content ?? '', model_json ?? null);
+    const draft = await upsertDraft(req.params.id, req.user!.id, content ?? '', model_json ?? null, base_snapshot);
     res.json(draft);
   } catch (err) {
     // FK-Violation (23503): Session existiert nicht
@@ -51,7 +93,9 @@ draftRoutes.delete('/sessions/:id/draft', requireSessionMember, async (req: Requ
 
 // POST /sessions/:id/draft/publish — Entwurf ins geteilte Doc überführen.
 // mode='merge' (additiv, Editor) | mode='replace' (ersetzend, owner). Sichert vorher den Live-Stand,
-// broadcastet, liefert den Entwurf zurück → das FE spielt ihn in EINER ydoc.transact ein.
+// schreibt den Entwurf DIREKT ins live Y.Doc (statt ihn nur per Response zurückzugeben) — der
+// bestehende y-websocket-Sync verteilt die Änderung dadurch automatisch an alle verbundenen Clients,
+// inkl. des veröffentlichenden Nutzers selbst (kommt über den normalen Remote-Update-Pfad zurück).
 draftRoutes.post('/sessions/:id/draft/publish', requireSessionMember, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const sessionId = req.params.id;
@@ -73,11 +117,105 @@ draftRoutes.post('/sessions/:id/draft/publish', requireSessionMember, async (req
       return;
     }
 
+    // Live-Doc nötig, um die Änderung wirklich ins geteilte Dokument zu schreiben (nicht nur
+    // in die DB). Ohne aktive Verbindung zur Session (niemand verbunden) gibt es keins.
+    const liveDoc = yjsDocs.get(sessionId);
+    if (!liveDoc) {
+      res.status(409).json({ error: { message: 'Gemeinsame Sitzung ist gerade nicht aktiv — bitte verbunden bleiben und erneut versuchen', status: 409 } });
+      return;
+    }
+
+    const modelJson = draft.model_json as PlainModel | null;
+    const draftNodes = modelJson?.nodes ?? [];
+    const draftEdges = modelJson?.edges ?? [];
+    const baseSnapshot = draft.base_snapshot as PlainModel | null;
+
+    // Gate NUR für merge: replace ersetzt ohnehin bewusst alles, da ist "veraltet" irrelevant.
+    // Ohne gespeicherte Basis (alte Entwürfe von vor diesem Feature) wird nicht blockiert — sonst
+    // könnte niemand mehr veröffentlichen, dessen Entwurf vor dem Update entstanden ist.
+    if (mode === 'merge' && baseSnapshot) {
+      const liveModel = toPlainModel(liveDoc) as unknown as PlainModel;
+      if (canonicalize(baseSnapshot) !== canonicalize(liveModel)) {
+        res.status(409).json({
+          error: {
+            message: 'Der gemeinsame Stand hat sich inzwischen geändert. Bitte zuerst den aktuellen Stand übernehmen, dann erneut veröffentlichen.',
+            status: 409,
+          },
+        });
+        return;
+      }
+    }
+
+    // Absicherung NUR für replace: kein hartes Gate wie bei merge (Ersetzen ist ja bewusst ein
+    // Vollüberschreiben), aber eine explizite zweite Bestätigung erzwingen, wenn sich der gemeinsame
+    // Stand seit der eigenen Basis geändert hat — sonst könnte ein einzelner Klick unbemerkt fremde,
+    // zwischenzeitliche Arbeit unwiderruflich löschen. Ohne gespeicherte Basis (alte Entwürfe) wird
+    // nicht blockiert, aus demselben Grund wie beim merge-Gate oben.
+    if (mode === 'replace' && baseSnapshot && req.body?.confirmReplace !== true) {
+      const liveModel = toPlainModel(liveDoc) as unknown as PlainModel;
+      if (canonicalize(baseSnapshot) !== canonicalize(liveModel)) {
+        res.status(409).json({
+          error: {
+            message: 'Der gemeinsame Stand hat sich seit deiner letzten Basis geändert. Ersetzen löscht diese fremden Änderungen unwiderruflich.',
+            status: 409,
+          },
+          staleReplace: true,
+          liveNodeCount: (liveModel.nodes ?? []).length,
+          liveEdgeCount: (liveModel.edges ?? []).length,
+        });
+        return;
+      }
+    }
+
     // Auto-Sicherung des aktuellen geteilten Stands (falls jemand verbunden ist) → rückholbar.
     await buildPreSnapshot(sessionId, 'Stand vor Veröffentlichung', 'system:pre-publish');
 
+    // merge: nur schreiben, was sich gegenüber der Basis wirklich geändert hat (neu oder bearbeitet).
+    // Unverändert mitgeschlepptes bleibt außen vor — sonst würde es fremde, zwischenzeitliche
+    // Änderungen an genau diesem Element überschreiben, obwohl der Nutzer es nie angefasst hat.
+    // Ohne Basis (alter Entwurf) wird defensiv alles geschrieben (bisheriges Verhalten).
+    // replace schreibt immer alles — das ist der ganze Sinn von "ersetzen".
+    const nodesToWrite = mode === 'merge' && baseSnapshot ? diffChanged(baseSnapshot.nodes, draftNodes) : draftNodes;
+    const edgesToWrite = mode === 'merge' && baseSnapshot ? diffChanged(baseSnapshot.edges, draftEdges) : draftEdges;
+
+    liveDoc.transact(() => {
+      const elMap = elements(liveDoc);
+      const edgeArr = edges(liveDoc);
+
+      // replace: geteilten Stand vollständig leeren, bevor der Entwurf reingeschrieben wird.
+      if (mode === 'replace') {
+        Array.from(elMap.keys()).forEach((id) => elMap.delete(id));
+        if (edgeArr.length > 0) edgeArr.delete(0, edgeArr.length);
+      }
+
+      // Pro Knoten-ID upserten. Löschungen aus dem privaten Entwurf werden bewusst NICHT
+      // mitgemergt (kein destruktiver Merge über fremde, evtl. neuere Elemente).
+      for (const node of nodesToWrite) {
+        if (node?.id == null) continue;
+        const id = String(node.id);
+        let yn = elMap.get(id);
+        if (!yn) { yn = new Y.Map<unknown>(); elMap.set(id, yn); }
+        for (const [k, v] of Object.entries(node)) yn.set(k, v);
+      }
+
+      // Kanten: per ID im Array suchen und aktualisieren, sonst neu anhängen.
+      for (const edge of edgesToWrite) {
+        if (edge?.id == null) continue;
+        const id = String(edge.id);
+        const arr = edgeArr.toArray();
+        const existing = arr.find((ye) => String(ye.get('id')) === id);
+        if (existing) {
+          for (const [k, v] of Object.entries(edge)) existing.set(k, v);
+        } else {
+          const ye = new Y.Map<unknown>();
+          for (const [k, v] of Object.entries(edge)) ye.set(k, v);
+          edgeArr.push([ye]);
+        }
+      }
+    });
+
     broadcastToSession(sessionId, { type: 'draft.published', payload: { by: req.user!.id, mode } });
-    res.json({ content: draft.content, model_json: draft.model_json, mode });
+    res.json({ mode });
   } catch (err) {
     next(err);
   }

@@ -8,6 +8,8 @@ import { logger } from '../../config/logger';
 import { getReviewCommentsBatch } from '../comments/comments.repository';
 import { getFeedbackByReviewIds, getAssigneesByReviewIds } from '../reviews/review.service';
 import { checkSessionOwner, requireSessionMember, getSessionRole } from '../../middleware/authorization';
+import { broadcastToSession, disconnectUserFromSession } from '../websocket/controller';
+import { acknowledgeConflict } from '../collaboration/modelTracker';
 
 const INVITE_TTL_SECONDS = Number(process.env.INVITE_TTL_SECONDS ?? 7 * 24 * 3600); // 7 Tage
 
@@ -221,10 +223,46 @@ sessionRoutes.patch('/:id/comment-visibility', async (req: Request, res: Respons
       return;
     }
     await db.query('UPDATE sessions SET comments_hidden_for_reviewers = $1 WHERE id = $2', [hidden, id]);
+    broadcastToSession(id, { type: 'comment-visibility.changed', payload: { hidden } });
     res.json({ comments_hidden_for_reviewers: hidden });
   } catch (err) {
     logger.error({ err, sessionId: id }, '[Sessions] Kommentar-Sichtbarkeit Fehler');
     sendError(res, 500, 'Sichtbarkeit konnte nicht geändert werden');
+  }
+});
+
+// POST /sessions/:id/conflicts/ack { elementId?, edgeId? } — quittiert einen Konflikt-Dialog für
+// den aktuellen Nutzer (z.B. Klick auf "Behalten"/"Verwerfen"), damit derselbe Konflikt (Element +
+// dieses Opfer) nicht kurz danach erneut auftaucht (siehe modelTracker.ts Cooldown/Dedup).
+sessionRoutes.post('/:id/conflicts/ack', requireSessionMember, async (req: Request, res: Response) => {
+  const { id } = req.params;
+  const elementId = typeof req.body.elementId === 'string' ? req.body.elementId : undefined;
+  const edgeId = typeof req.body.edgeId === 'string' ? req.body.edgeId : undefined;
+  const key = elementId ?? edgeId;
+  if (!key) {
+    res.status(400).json({ error: { message: 'elementId oder edgeId erforderlich', status: 400 } });
+    return;
+  }
+  acknowledgeConflict(id, key, req.user!.id);
+  res.status(204).send();
+});
+
+// GET /sessions/:id/members — Mitgliederliste (nur Owner, für die Rollen-Verwaltungs-UI).
+sessionRoutes.get('/:id/members', async (req: Request, res: Response) => {
+  const { id } = req.params;
+  try {
+    if (!await checkSessionOwner(req.user!.id, id)) {
+      res.status(403).json({ error: { message: 'Nur der Owner darf die Mitgliederliste sehen', status: 403 } });
+      return;
+    }
+    const { rows } = await db.query(
+      `SELECT user_id, role, added_at FROM session_members WHERE session_id = $1 ORDER BY added_at ASC`,
+      [id]
+    );
+    res.json(rows);
+  } catch (err) {
+    logger.error({ err, sessionId: id }, '[Sessions] Mitgliederliste Fehler');
+    res.status(500).json({ error: { message: 'Mitgliederliste konnte nicht geladen werden', status: 500 } });
   }
 });
 
@@ -258,6 +296,7 @@ sessionRoutes.post('/:id/members', async (req: Request, res: Response) => {
        ON CONFLICT (session_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
       [id, userId, assignedRole]
     );
+    disconnectUserFromSession(id, userId); // erzwingt Reconnect, damit die neue Rolle sofort greift
     res.status(204).send();
   } catch (err) {
     logger.error({ err, sessionId: id }, '[Sessions] Mitglied hinzufügen Fehler');
@@ -298,6 +337,7 @@ sessionRoutes.delete('/:id/members/:userId', async (req: Request, res: Response)
       `DELETE FROM session_members WHERE session_id = $1 AND user_id = $2`,
       [id, userId]
     );
+    disconnectUserFromSession(id, userId); // WS sonst weiter offen trotz entzogener Mitgliedschaft
     res.status(204).send();
   } catch (err) {
     logger.error({ err, sessionId: id }, '[Sessions] Mitglied entfernen Fehler');
@@ -354,5 +394,28 @@ sessionRoutes.post('/:id/join', async (req: Request, res: Response) => {
   } catch (err) {
     logger.error({ err, sessionId: id }, '[Sessions] Beitritt Fehler');
     sendError(res, 500, 'Beitritt fehlgeschlagen');
+  }
+});
+
+// POST /sessions/:id/join-self — Beitritt allein durch Kenntnis der Session-ID, ohne Einladungstoken.
+// Bewusste Design-Entscheidung (kein N1-Bug): wer die ID hat, wird Mitglied mit der Standardrolle
+// 'spectator' (nur zusehen, keine Rechte) — der Owner kann die Rolle danach im Mitglieder-Panel
+// gezielt hochstufen. Bereits bestehende Mitglieder (z.B. der owner) bleiben durch ON CONFLICT unverändert.
+sessionRoutes.post('/:id/join-self', async (req: Request, res: Response) => {
+  const { id } = req.params;
+  try {
+    const existing = await db.query(`SELECT id FROM sessions WHERE id = $1`, [id]);
+    if (existing.rows.length === 0) {
+      res.status(404).json({ error: { message: 'Session nicht gefunden', status: 404 } });
+      return;
+    }
+    await db.query(
+      `INSERT INTO session_members (session_id, user_id, role) VALUES ($1, $2, 'spectator') ON CONFLICT DO NOTHING`,
+      [id, req.user!.id],
+    );
+    res.status(200).json({ role: await getSessionRole(req.user!.id, id) });
+  } catch (err) {
+    logger.error({ err, sessionId: id }, '[Sessions] Selbst-Beitritt Fehler');
+    res.status(500).json({ error: { message: 'Beitritt fehlgeschlagen', status: 500 } });
   }
 });

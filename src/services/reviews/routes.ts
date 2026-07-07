@@ -1,6 +1,6 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { sendError, assertUuid } from '../../utils/http';
-import { addFeedback, createReview, getReview, getReviewMeta, isAssignee, closeReview, ReviewAudience, Verdict } from './review.service';
+import { addFeedback, createReview, getReview, getReviewMeta, isAssignee, closeReview, claimReview, ReviewAudience, Verdict } from './review.service';
 import { broadcastToSession } from '../../utils/broadcast';
 import { notifyReviewCreated, notifyReviewFeedback } from '../notifications/notification.service';
 import { isUuid } from '../../utils/validation';
@@ -41,9 +41,15 @@ reviewRoutes.post('/reviews', async (req: Request, res: Response, next: NextFunc
 
         const created = await createReview(sessionId, requesterId, versionId, aud, list);
         const review = await getReview(created.id);
-        broadcastToSession(sessionId, { type: 'review.created', payload: review });
+        // Flaches version_number zusätzlich zum verschachtelten version-Objekt mitgeben — die
+        // Liste GET /sessions/:id/reviews liefert version_number bereits flach (Frontend prüft
+        // im Template darauf, um den Vorschau-Bereich anzuzeigen). Ohne das blieb dieser Bereich
+        // sowohl beim Anfragenden (optimistischer lokaler Push) als auch bei anderen (WS-Broadcast)
+        // leer, bis der nächste periodische Reviews-Poll die Liste in der richtigen Form nachlud.
+        const payload = { ...review, version_number: review?.version?.version_number ?? null };
+        broadcastToSession(sessionId, { type: 'review.created', payload });
         void notifyReviewCreated(created, list);
-        res.status(201).json(review);
+        res.status(201).json(payload);
     } catch (err) {
         if (typeof err === 'object' && err !== null && 'code' in err && (err as { code: string }).code === '23503') {
             sendError(res, 404, 'Session nicht gefunden');
@@ -83,6 +89,29 @@ reviewRoutes.post('/reviews/:id/feedback', async (req: Request, res: Response, n
         const review = await addFeedback(id, authorId, feedback, verdict ?? null);
         broadcastToSession(meta.session_id, { type: 'review.feedback_added', payload: review });
         void notifyReviewFeedback({ id, session_id: meta.session_id, requester_id: meta.requester_id }, authorId);
+        res.json(review);
+    } catch (err) {
+        next(err);
+    }
+});
+
+// POST /reviews/:id/claim — ein Reviewer (owner/member) "übernimmt" das Review, indem er sich
+// selbst als Assignee einträgt (Multi-Reviewer-konform, KEIN reviewer_id). Idempotent.
+reviewRoutes.post('/reviews/:id/claim', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+        const { id } = req.params;
+        const userId = req.user!.id;
+
+        const meta = await getReviewMeta(id);
+        if (!meta) {
+            sendError(res, 404, 'Review nicht gefunden');
+            return;
+        }
+        // Nur owner/member nehmen an Peer Reviews teil.
+        if (!(await ensureReviewer(userId, meta.session_id, res))) return;
+
+        const review = await claimReview(id, userId);
+        broadcastToSession(meta.session_id, { type: 'review.claimed', payload: review });
         res.json(review);
     } catch (err) {
         next(err);

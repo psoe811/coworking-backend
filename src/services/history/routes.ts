@@ -2,15 +2,17 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { sendError } from '../../utils/http';
 import {
     createVersion, getDiff, getHistory, getVersion,
-    listByScope, countManual, getVersionById, deleteVersionById, renameVersion,
+    listByScope, countManual, getVersionById, deleteVersionById, renameVersion, updateVersion,
     upsertAutoVersion,
     SESSION_MANUAL_LIMIT, PERSONAL_MANUAL_LIMIT, HistoryScope,
 } from './history.service';
-import { requireSessionMember, ensureModelEditor, checkSessionOwner, requireRole } from '../../middleware/authorization';
+import { PlainModelJson } from '../../types/model';
+import { requireSessionMember, ensureModelEditor, checkSessionOwner, requireModelEditor } from '../../middleware/authorization';
 import { requireUuidParam } from '../../middleware/validateParams';
 import { docs as yjsDocs } from 'y-websocket/bin/utils';
-import { modelOf } from '../collaboration/modelTracker';
+import { modelOf, seedModel, PlainModel } from '../collaboration/modelTracker';
 import { broadcastToSession } from '../../utils/broadcast';
+import { setActiveVersion, suppressActiveVersionInvalidation } from '../websocket/controller';
 
 export const historyRoutes = Router();
 
@@ -20,6 +22,7 @@ export const historyRoutes = Router();
 // POST   /sessions/:id/history { content, name?, scope? } – Stand bewusst speichern (409 wenn Eimer voll)
 // DELETE /history/:versionId                            – Stand gezielt löschen
 // PATCH  /history/:versionId { name }                   – Stand umbenennen
+// PATCH  /history/:versionId { content?, model_json? }  – Inhalt atomar aktualisieren (id/version_number bleiben)
 
 historyRoutes.get('/sessions/:id/history', requireSessionMember, async (req: Request, res: Response, next: NextFunction) => {
     const sessionId = req.params.id;
@@ -97,10 +100,12 @@ historyRoutes.get('/sessions/:id/history/:version', requireSessionMember, async 
     }
 });
 
-// Stand wiederherstellen — NUR owner (das geteilte Live-Doc betrifft alle).
+// Stand wiederherstellen — owner ODER member (das geteilte Live-Doc betrifft alle, daher
+// dieselbe Rechteschwelle wie normales Modell-Bearbeiten, nicht owner-exklusiv: sonst könnten
+// Member tagelang nicht auf einen besseren alten Stand zurück, wenn der Owner gerade nicht da ist).
 // Sichert vorher automatisch den aktuellen Stand (uncounted Auto-Slot „Stand vor Wiederherstellung"),
 // broadcastet das Ereignis und liefert den Ziel-Stand zurück; das FE spielt content + model_json ein.
-historyRoutes.post('/sessions/:id/history/:version/restore', requireRole('owner'), async (req: Request, res: Response, next: NextFunction) => {
+historyRoutes.post('/sessions/:id/history/:version/restore', requireModelEditor, async (req: Request, res: Response, next: NextFunction) => {
     const sessionId     = req.params.id;
     const versionNumber = Number(req.params.version);
 
@@ -123,6 +128,19 @@ historyRoutes.post('/sessions/:id/history/:version/restore', requireRole('owner'
             const content = liveDoc.getText('content').toString();
             await upsertAutoVersion(sessionId, 'system:pre-restore', content, 'session', modelOf(liveDoc), 'Stand vor Wiederherstellung');
         }
+
+        // Diff-Basis vorab auf den Zielstand setzen — BEVOR der Client ihn per Yjs-Write anwendet.
+        // Sonst wertet der Modell-Tracker den kompletten Restore (Live-Stand → Zielstand) als
+        // Lösch-/Anlege-Kaskade und feuert für jeden dabei "gelöschten" Knoten einen Fehlalarm-
+        // Konflikt, auch wenn gar keine echte gleichzeitige Bearbeitung vorliegt.
+        seedModel(sessionId, (target.model_json as PlainModel | null) ?? { nodes: [], edges: [] });
+
+        // Unterdrückungsfenster VOR setActiveVersion setzen: das FE schreibt das Zielmodell direkt
+        // im Anschluss per eigenem ydoc.transact() ins geteilte Doc — das feuert sonst sofort die
+        // Model-Change-Invalidierung und würde die hier gesetzte Markierung im selben Moment wieder
+        // löschen (Restore würde seine eigene "aktuell geladen"-Markierung selbst zunichtemachen).
+        suppressActiveVersionInvalidation(sessionId);
+        setActiveVersion(sessionId, target.id);
 
         // Allen mitteilen, dass zurückgesetzt wird (Transparenz: wer, auf welchen Stand).
         broadcastToSession(sessionId, { type: 'history.restored', payload: { version: versionNumber, by: req.user!.id } });
@@ -182,6 +200,19 @@ historyRoutes.post('/sessions/:id/history', requireSessionMember, async (req: Re
         }
 
         const version = await createVersion(sessionId, content, req.user!.id, opts);
+        // Geteilte Stände live an alle pushen — sonst sehen andere Mitglieder einen neuen Stand
+        // erst durch den periodischen Poll (bis zu 30s Verzögerung). Persönliche Stände sind
+        // ohnehin nur für den Autor sichtbar, daher kein Broadcast nötig.
+        if (scope === 'session') {
+            broadcastToSession(sessionId, {
+                type: 'history.created',
+                payload: { version_number: version.version_number, name: version.name, author: req.user!.id },
+            });
+            // Nur session-scope: das ist der einzige Fall, in dem der gespeicherte Inhalt
+            // tatsächlich dem geteilten Live-Canvas entspricht (persönliche Stände sind ein
+            // individueller Entwurf, kein gemeinsamer Zustand).
+            setActiveVersion(sessionId, version.id);
+        }
         res.status(201).json(version);
     } catch (err) {
         next(err);
@@ -227,21 +258,83 @@ historyRoutes.delete('/history/:versionId', requireUuidParam('versionId'), async
     }
 });
 
+// PATCH  /history/:versionId { content?, model_json?, name? } – Inhalt/Modell atomar aktualisieren
+//        (dieselbe id/version_number bleiben erhalten, kein Delete+Insert)
 historyRoutes.patch('/history/:versionId', requireUuidParam('versionId'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
         const { versionId } = req.params;
-        const name: string = typeof req.body.name === 'string' ? req.body.name.trim() : '';
-        if (name.length === 0) {
+
+        const hasContent   = typeof req.body.content === 'string';
+        const hasModelJson = req.body.model_json !== undefined;
+        const hasName      = typeof req.body.name === 'string';
+
+        // Reines Umbenennen bleibt auf dem bestehenden, unveränderten Pfad.
+        if (!hasContent && !hasModelJson) {
+            const name = hasName ? req.body.name.trim() : '';
+            if (name.length === 0) {
+                sendError(res, 400, 'name darf nicht leer sein');
+                return;
+            }
+            const v = await getVersionById(versionId);
+            if (!v) {
+                sendError(res, 404, 'Stand nicht gefunden');
+                return;
+            }
+            if (!(await ensureCanManageVersion(req, res, v))) return;
+            res.json(await renameVersion(versionId, name));
+            return;
+        }
+
+        // Content-/Modell-Update: Validierung analog zum POST-Handler oben.
+        if (hasContent && req.body.content.trim().length === 0) {
+            sendError(res, 400, 'content darf nicht leer sein');
+            return;
+        }
+        let modelJson: PlainModelJson | null | undefined;
+        if (hasModelJson) {
+            const bodyModel = req.body.model_json;
+            if (bodyModel !== null && (typeof bodyModel !== 'object' || !Array.isArray(bodyModel.nodes) || !Array.isArray(bodyModel.edges))) {
+                sendError(res, 400, 'model_json muss { nodes: [], edges: [] } oder null sein');
+                return;
+            }
+            modelJson = bodyModel;
+        }
+        if (hasName && req.body.name.trim().length === 0) {
             sendError(res, 400, 'name darf nicht leer sein');
             return;
         }
+
         const v = await getVersionById(versionId);
         if (!v) {
             sendError(res, 404, 'Stand nicht gefunden');
             return;
         }
         if (!(await ensureCanManageVersion(req, res, v))) return;
-        res.json(await renameVersion(versionId, name));
+
+        const updated = await updateVersion(versionId, {
+            name: hasName ? req.body.name.trim() : undefined,
+            content: hasContent ? req.body.content : undefined,
+            modelJson,
+            hasModelJson,
+        });
+        if (!updated) {
+            sendError(res, 404, 'Stand nicht gefunden');
+            return;
+        }
+
+        // Geteilte Stände live an alle pushen (analog history.created), sonst sehen andere
+        // Mitglieder das Update erst durch den periodischen Poll (bis zu 30s Verzögerung).
+        if (v.scope === 'session') {
+            broadcastToSession(v.session_id, {
+                type: 'history.updated',
+                payload: { version_number: updated.version_number, name: updated.name, author: req.user!.id },
+            });
+            // Der aktualisierte Inhalt kommt vom aktuell gerenderten Live-Canvas des Aufrufers
+            // (siehe FE updateVersion()) — entspricht also jetzt dem geteilten Stand.
+            setActiveVersion(v.session_id, updated.id);
+        }
+
+        res.json(updated);
     } catch (err) {
         next(err);
     }

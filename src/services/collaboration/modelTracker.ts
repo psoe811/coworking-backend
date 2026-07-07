@@ -13,6 +13,14 @@ import { toPlainModel } from './model.types';
 
 const FRESH_MS = Number(process.env.AWARENESS_FRESH_MS ?? 45_000);
 const FEED_THROTTLE_MS = Number(process.env.AWARENESS_FEED_MS ?? 2_000);
+// Normaler Cooldown: nach einem gezeigten Konflikt für (Element, Opfer) diese Zeit lang keinen
+// zweiten erzeugen, auch wenn technisch weitere kleine Änderungen reinkommen (z. B. Drag-Frames).
+// Bewusst kurz gehalten: ein zu langer Cooldown würde einen echten NEUEN Konflikt am selben
+// Element/Opfer verschlucken, der zufällig ins selbe Zeitfenster fällt.
+const CONFLICT_COOLDOWN_MS = Number(process.env.CONFLICT_COOLDOWN_MS ?? 2_000);
+// Cooldown nach einer BEWUSSTEN Reaktion (Behalten/Verwerfen) — etwas länger als der normale,
+// aber ebenfalls kurz gehalten (s.o.).
+const CONFLICT_ACK_SUPPRESS_MS = Number(process.env.CONFLICT_ACK_SUPPRESS_MS ?? 5_000);
 
 // Plain-Form des Modells (wie model.types.toPlainModel liefert).
 export interface PlainModel {
@@ -45,11 +53,15 @@ interface ModelState {
   elementEditors: Map<string, { userId: string; at: number }>; // letzter Bearbeiter je Element-Key
   lastModel: PlainModel;                                        // Vorzustand für den Diff
   lastFeed: number;
+  // Dedup/Cooldown: unterdrückt für (Element+Opfer) einen erneuten Konflikt für eine Weile,
+  // nachdem einer gezeigt wurde — sonst erzeugt jede kleine Zwischenänderung am selben Element
+  // (z. B. während eines Drags) einen eigenen, neuen Konflikt-Toast/-Dialog für dasselbe Opfer.
+  conflictCooldowns: Map<string, number>; // Key: `${elementKey}|${victimUserId}` → gesperrt bis (ms)
 }
 const sessions = new Map<string, ModelState>();
 function state(sessionId: string): ModelState {
   let s = sessions.get(sessionId);
-  if (!s) { s = { elementEditors: new Map(), lastModel: EMPTY_MODEL, lastFeed: 0 }; sessions.set(sessionId, s); }
+  if (!s) { s = { elementEditors: new Map(), lastModel: EMPTY_MODEL, lastFeed: 0, conflictCooldowns: new Map() }; sessions.set(sessionId, s); }
   return s;
 }
 
@@ -142,6 +154,23 @@ export function evaluateSameElement(input: {
   };
 }
 
+// Prüft/aktualisiert den Cooldown für (Element, Opfer): true = darf jetzt einen Konflikt
+// auslösen (und sperrt gleich für CONFLICT_COOLDOWN_MS), false = noch gesperrt → unterdrücken.
+function shouldNotifyConflict(s: ModelState, key: string, victimUserId: string, now: number): boolean {
+  const cdKey = `${key}|${victimUserId}`;
+  const suppressUntil = s.conflictCooldowns.get(cdKey) ?? 0;
+  if (now < suppressUntil) return false;
+  s.conflictCooldowns.set(cdKey, now + CONFLICT_COOLDOWN_MS);
+  return true;
+}
+
+// Vom "Behalten"/"Verwerfen"-Reaktions-Endpoint aufgerufen: sperrt (Element, Opfer) deutlich
+// länger als der normale Cooldown, damit der gerade quittierte Konflikt nicht Sekunden später
+// erneut auftaucht, nur weil zufällig eine weitere kleine Änderung am selben Element reinkommt.
+export function acknowledgeConflict(sessionId: string, elementKey: string, victimUserId: string, now: number = Date.now()): void {
+  state(sessionId).conflictCooldowns.set(`${elementKey}|${victimUserId}`, now + CONFLICT_ACK_SUPPRESS_MS);
+}
+
 // ── Adapter: aktuellen Plain-Stand gegen den letzten diffen → Events; Zustand aktualisieren. ────
 export function onModelChange(
   sessionId: string,
@@ -160,11 +189,15 @@ export function onModelChange(
 
       if (isDeletion(c.what)) {
         const conflict = evaluateModelDeletion({ sessionId, actorUserId: ctx.actorUserId, change: c, previous, now, isActive: ctx.isActive });
-        if (conflict) events.push({ type: AWARENESS_EVENT.conflict, payload: conflict });
+        if (conflict && key && shouldNotifyConflict(s, key, conflict.victim.userId, now)) {
+          events.push({ type: AWARENESS_EVENT.conflict, payload: conflict });
+        }
         if (key) s.elementEditors.delete(key);
       } else if (ctx.actorUserId && key) {
         const conflict = evaluateSameElement({ sessionId, editorUserId: ctx.actorUserId, change: c, previous, now, isActive: ctx.isActive });
-        if (conflict) events.push({ type: AWARENESS_EVENT.conflict, payload: conflict });
+        if (conflict && shouldNotifyConflict(s, key, conflict.victim.userId, now)) {
+          events.push({ type: AWARENESS_EVENT.conflict, payload: conflict });
+        }
         s.elementEditors.set(key, { userId: ctx.actorUserId, at: now });
       }
     }
