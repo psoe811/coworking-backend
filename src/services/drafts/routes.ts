@@ -121,7 +121,7 @@ draftRoutes.post('/sessions/:id/draft/publish', requireSessionMember, async (req
     // in die DB). Ohne aktive Verbindung zur Session (niemand verbunden) gibt es keins.
     const liveDoc = yjsDocs.get(sessionId);
     if (!liveDoc) {
-      res.status(409).json({ error: { message: 'Gemeinsame Sitzung ist gerade nicht aktiv — bitte verbunden bleiben und erneut versuchen', status: 409 } });
+      sendError(res, 409, 'Gemeinsame Sitzung ist gerade nicht aktiv — bitte verbunden bleiben und erneut versuchen');
       return;
     }
 
@@ -136,12 +136,7 @@ draftRoutes.post('/sessions/:id/draft/publish', requireSessionMember, async (req
     if (mode === 'merge' && baseSnapshot) {
       const liveModel = toPlainModel(liveDoc) as unknown as PlainModel;
       if (canonicalize(baseSnapshot) !== canonicalize(liveModel)) {
-        res.status(409).json({
-          error: {
-            message: 'Der gemeinsame Stand hat sich inzwischen geändert. Bitte zuerst den aktuellen Stand übernehmen, dann erneut veröffentlichen.',
-            status: 409,
-          },
-        });
+        sendError(res, 409, 'Der gemeinsame Stand hat sich inzwischen geändert. Bitte zuerst den aktuellen Stand übernehmen, dann erneut veröffentlichen.');
         return;
       }
     }

@@ -25,7 +25,7 @@ jest.mock('../config/redis', () => ({
 jest.mock('y-websocket/bin/utils', () => ({
   setupWSConnection: jest.fn(),
   setPersistence: jest.fn(),
-  docs: new Map([['11111111-1111-1111-1111-111111111111', new (require('yjs').Doc)()]]),
+  docs: new Map([['11111111-1111-1111-1111-111111111111', new (jest.requireActual('yjs').Doc)()]]),
 }));
 
 import { app } from '../app';
@@ -37,7 +37,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   // Frischer, leerer Y.Doc pro Test — sonst würden Publish-Tests sich gegenseitig über den
   // gemeinsamen (modulweiten) Fake-Y.Doc-Eintrag beeinflussen (Reihenfolge-Abhängigkeit).
-  yjsDocs.set(SID, new (require('yjs').Doc)());
+  yjsDocs.set(SID, new (jest.requireActual('yjs').Doc)());
 });
 
 describe('Privates Arbeitsmodell — Entwurf', () => {

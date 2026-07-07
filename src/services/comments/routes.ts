@@ -52,7 +52,7 @@ commentRoutes.post('/sessions/:id/comments', requireComment, async (req: Request
 
     // node_id ist optional — wenn angegeben muss es ein String sein.
     if (node_id !== undefined && node_id !== null && typeof node_id !== 'string') {
-        res.status(400).json({ error: { message: 'node_id muss ein String sein', status: 400 } });
+        sendError(res, 400, 'node_id muss ein String sein');
         return;
     }
 

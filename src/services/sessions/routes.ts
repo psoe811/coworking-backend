@@ -8,7 +8,8 @@ import { logger } from '../../config/logger';
 import { getReviewCommentsBatch } from '../comments/comments.repository';
 import { getFeedbackByReviewIds, getAssigneesByReviewIds } from '../reviews/review.service';
 import { checkSessionOwner, requireSessionMember, getSessionRole } from '../../middleware/authorization';
-import { broadcastToSession, disconnectUserFromSession } from '../websocket/controller';
+import { disconnectUserFromSession } from '../websocket/controller';
+import { broadcastToSession } from '../../utils/broadcast';
 import { acknowledgeConflict } from '../collaboration/modelTracker';
 
 const INVITE_TTL_SECONDS = Number(process.env.INVITE_TTL_SECONDS ?? 7 * 24 * 3600); // 7 Tage
@@ -240,7 +241,7 @@ sessionRoutes.post('/:id/conflicts/ack', requireSessionMember, async (req: Reque
   const edgeId = typeof req.body.edgeId === 'string' ? req.body.edgeId : undefined;
   const key = elementId ?? edgeId;
   if (!key) {
-    res.status(400).json({ error: { message: 'elementId oder edgeId erforderlich', status: 400 } });
+    sendError(res, 400, 'elementId oder edgeId erforderlich');
     return;
   }
   acknowledgeConflict(id, key, req.user!.id);
@@ -252,7 +253,7 @@ sessionRoutes.get('/:id/members', async (req: Request, res: Response) => {
   const { id } = req.params;
   try {
     if (!await checkSessionOwner(req.user!.id, id)) {
-      res.status(403).json({ error: { message: 'Nur der Owner darf die Mitgliederliste sehen', status: 403 } });
+      sendError(res, 403, 'Nur der Owner darf die Mitgliederliste sehen');
       return;
     }
     const { rows } = await db.query(
@@ -262,7 +263,7 @@ sessionRoutes.get('/:id/members', async (req: Request, res: Response) => {
     res.json(rows);
   } catch (err) {
     logger.error({ err, sessionId: id }, '[Sessions] Mitgliederliste Fehler');
-    res.status(500).json({ error: { message: 'Mitgliederliste konnte nicht geladen werden', status: 500 } });
+    sendError(res, 500, 'Mitgliederliste konnte nicht geladen werden');
   }
 });
 
@@ -406,7 +407,7 @@ sessionRoutes.post('/:id/join-self', async (req: Request, res: Response) => {
   try {
     const existing = await db.query(`SELECT id FROM sessions WHERE id = $1`, [id]);
     if (existing.rows.length === 0) {
-      res.status(404).json({ error: { message: 'Session nicht gefunden', status: 404 } });
+      sendError(res, 404, 'Session nicht gefunden');
       return;
     }
     await db.query(
@@ -416,6 +417,6 @@ sessionRoutes.post('/:id/join-self', async (req: Request, res: Response) => {
     res.status(200).json({ role: await getSessionRole(req.user!.id, id) });
   } catch (err) {
     logger.error({ err, sessionId: id }, '[Sessions] Selbst-Beitritt Fehler');
-    res.status(500).json({ error: { message: 'Beitritt fehlgeschlagen', status: 500 } });
+    sendError(res, 500, 'Beitritt fehlgeschlagen');
   }
 });

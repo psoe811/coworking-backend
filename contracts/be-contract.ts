@@ -123,16 +123,22 @@ export interface Comment {
   position: { line: number; character: number } | null;
   parent_id: string | null;        // Antwort (eine Ebene)
   review_id: string | null;        // ans Review gekoppelt
+  node_id: string | null;          // an einen Modell-Knoten geheftet (M11) oder null
   resolved_at: string | null;
   resolved_by: string | null;
   created_at: string;
 }
-export interface CreateCommentBody { content: string; position?: { line: number; character: number }; parent_id?: string; review_id?: string }
+export interface CreateCommentBody { content: string; position?: { line: number; character: number }; parent_id?: string; review_id?: string; node_id?: string }
 
 // ── Privates Arbeitsmodell (Entwurf) ──────────────────────────────────────────
-export interface SessionDraft { session_id: string; user_id: string; content: string; model_json: PlainModel | null; updated_at: string }
-export interface PublishDraftBody { mode: 'merge' | 'replace' } // merge=Editor, replace=owner
-export interface PublishDraftResult { content: string; model_json: PlainModel | null; mode: 'merge' | 'replace' }
+export interface SessionDraft { session_id: string; user_id: string; content: string; model_json: PlainModel | null; base_snapshot: PlainModel | null; updated_at: string }
+// base_snapshot = geteilter Stand, auf dem der Entwurf aufbaut (Grundlage fürs Publish-Gate). PUT …/draft
+// nimmt es optional (fehlt es, bleibt der zuletzt gespeicherte Wert unangetastet — reines Content-Auto-Save).
+export interface PublishDraftBody { mode: 'merge' | 'replace'; confirmReplace?: boolean } // merge=Editor, replace=owner
+// Publish schreibt den Entwurf DIREKT ins Live-Y.Doc (Sync verteilt an alle) + WS draft.published.
+// Gate: merge → 409, wenn base_snapshot ≠ Live-Stand (erst „Gemeinsamen Stand übernehmen"). replace mit
+// veralteter Basis → 409 mit { staleReplace:true, liveNodeCount, liveEdgeCount }; erst confirmReplace:true erzwingt.
+export interface StaleReplaceError { error: { message: string; status: 409 }; staleReplace: true; liveNodeCount: number; liveEdgeCount: number }
 
 // ── Aufgaben (H7) ─────────────────────────────────────────────────────────────
 export type TaskStatus = 'open' | 'in_progress' | 'done';
@@ -148,7 +154,7 @@ export interface Notification { id: string; session_id: string; type: Notificati
 
 // ── WS-Events (Kanal 2) — JSON über dieselbe Verbindung ───────────────────────
 export type WSEvent =
-  | { type: 'session.role'; payload: { role: SessionRole; can_edit: boolean } }
+  | { type: 'session.role'; payload: { role: SessionRole; can_edit: boolean; active_version_id?: string | null } }
   | { type: 'change_awareness'; payload: ChangeRecord }
   | { type: 'semantic_conflict'; payload: ChangeRecord & { severity: 'info' | 'warning'; victim: { userId: string; name?: string } } }
   | { type: 'comment.created' | 'comment.updated' | 'comment.deleted'; payload: Comment | { id: string } }
@@ -156,15 +162,17 @@ export type WSEvent =
   | { type: 'task.created' | 'task.updated'; payload: SessionTask } | { type: 'task.deleted'; payload: { id: string } }
   | { type: 'chat.message'; payload: { id: string; session_id: string; user_id: string; content: string; created_at: string } }
   | { type: 'history.restored'; payload: { version: number; by: string } }
+  | { type: 'history.created' | 'history.updated'; payload: { version_number: number; name: string | null; author: string } }
+  | { type: 'history.active_version'; payload: { version_id: string | null } }  // sessionweite „Aktuell geladen"-Markierung
   | { type: 'draft.published'; payload: { by: string; mode: 'merge' | 'replace' } };
 
 // ── REST-Endpunkte (Kurzreferenz) ─────────────────────────────────────────────
-// Sessions:   GET /api/sessions[?active=true] · GET /api/sessions/:id · POST/DELETE …/members · POST …/invite · POST …/join
+// Sessions:   GET /api/sessions[?active=true] · GET /api/sessions/:id · GET/POST/DELETE …/members · POST …/invite · POST …/join · POST …/join-self (→ spectator)
 // Doc/Export: GET /api/sessions/:id/export            → { document:{text, model}, comments, reviews, history }
 // History:    GET /api/sessions/:id/history[?scope=session|personal] → HistoryVersion[]
 //             GET /api/sessions/:id/history/:version  → HistoryVersion
 //             POST /api/sessions/:id/history (SaveStateBody) → 201 HistoryVersion | 409 BucketFullError
-//             DELETE /api/history/:versionId · PATCH /api/history/:versionId { name }
+//             DELETE /api/history/:versionId · PATCH /api/history/:versionId { name }  ODER { content?, model_json? } (atomar, id bleibt)
 //             POST /api/sessions/:id/history/:version/restore  (owner) → HistoryVersion (FE spielt content+model_json ein)
 // Changes:    GET /api/sessions/:id/changes[?since_last_visit=true] → (ChangeRecord & {id, severity?})[]
 //             PATCH /api/sessions/:id/changes/:cid/why { kind, refId }
@@ -175,7 +183,8 @@ export type WSEvent =
 //             GET /api/sessions/:id/reviews → ReviewListItem[]  (mit feedback/assignees/version_number, ohne version.content)
 // Comments:   POST /api/sessions/:id/comments (CreateCommentBody) · GET …/comments (spectator → 403)
 //             PATCH /api/comments/:id/resolve|reopen · DELETE /api/comments/:id
-// Drafts:     GET/PUT/DELETE /api/sessions/:id/draft · POST /api/sessions/:id/draft/publish (PublishDraftBody) → PublishDraftResult
+// Drafts:     GET · PUT (content, model_json?, base_snapshot?) · DELETE /api/sessions/:id/draft
+//             POST …/draft/publish (PublishDraftBody) → schreibt in Live-Doc + WS draft.published, { mode }; 409 bei veralteter Basis (replace: StaleReplaceError, confirmReplace erzwingt)
 // Tasks:      POST/GET /api/sessions/:id/tasks · PATCH/DELETE /api/tasks/:taskId
 // Chat:       POST/GET /api/sessions/:id/chat
 // Notifs:     GET /api/notifications · GET …/unread-count · POST …/read
