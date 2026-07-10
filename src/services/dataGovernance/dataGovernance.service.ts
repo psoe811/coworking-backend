@@ -57,7 +57,6 @@ export interface AnonymizeResult {
   session_views_deleted: number;
   session_members_deleted: number;
   change_log: number;
-  session_participants: number;
   chat_messages: number;
   session_tasks_created: number;
   session_tasks_assigned: number;
@@ -85,9 +84,8 @@ export async function anonymizeUser(userId: string, placeholder: string = ANON_P
     const notifications     = await client.query(`DELETE FROM notifications WHERE user_id = $1`, [userId]);
     const sessionViews      = await client.query(`DELETE FROM session_views WHERE user_id = $1`, [userId]);
     const sessionMembers    = await client.query(`DELETE FROM session_members WHERE user_id = $1`, [userId]);
-    // Punkt 2/3-Tabellen: Autorschafts-Brücke und Change-Feed anonymisieren (Rows bleiben konsistent erhalten).
+    // Punkt 3: Change-Feed anonymisieren (Rows bleiben konsistent erhalten).
     const changeLog         = await client.query(`UPDATE change_log SET who_user_id = $2, who_name = NULL WHERE who_user_id = $1`, [userId, placeholder]);
-    const participants      = await client.query(`UPDATE session_participants SET user_id = $2, name = NULL WHERE user_id = $1`, [userId, placeholder]);
     // C5 — Session-Chat: Autor anonymisieren (Nachricht bleibt im Verlauf, wie bei Kommentaren).
     const chatMessages      = await client.query(`UPDATE chat_messages SET user_id = $2 WHERE user_id = $1`, [userId, placeholder]);
     // H7 — Aufgaben: Ersteller und Zugewiesenen anonymisieren (Aufgaben bleiben erhalten).
@@ -109,7 +107,6 @@ export async function anonymizeUser(userId: string, placeholder: string = ANON_P
       session_views_deleted:   sessionViews.rowCount ?? 0,
       session_members_deleted: sessionMembers.rowCount ?? 0,
       change_log:              changeLog.rowCount ?? 0,
-      session_participants:    participants.rowCount ?? 0,
       chat_messages:           chatMessages.rowCount ?? 0,
       session_tasks_created:   tasksCreated.rowCount ?? 0,
       session_tasks_assigned:  tasksAssigned.rowCount ?? 0,

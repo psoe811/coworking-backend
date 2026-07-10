@@ -1,5 +1,0 @@
-ALTER TABLE reviews
-    ADD COLUMN IF NOT EXISTS requester_id VARCHAR(255);
-
-ALTER TABLE reviews
-    ALTER COLUMN reviewer_id DROP NOT NULL;

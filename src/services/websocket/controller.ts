@@ -12,7 +12,6 @@ import { upsertAutoVersion } from '../history/history.service';
 import { onTextChange, onAwareness, resetSession, User } from '../collaboration/changeTracker';
 import { onModelChange, seedModel, resetModelSession, modelOf } from '../collaboration/modelTracker';
 import { elements as modelElements, edges as modelEdges } from '../collaboration/model.types';
-import { recordParticipants } from '../participants/participants.service';
 import { appendChangeLog } from '../changelog/changelog.service';
 import { notifyConflict } from '../notifications/notification.service';
 import { isUuid } from '../../utils/validation';
@@ -263,7 +262,6 @@ setPersistence({
       awareness.on('update', () => {
         try {
           const states = awareness.getStates!();
-          void recordParticipants(sessionId, states); // Punkt 2: ClientID→Nutzer dauerhaft festhalten
           for (const ev of onAwareness(sessionId, states)) {
             broadcastToSession(sessionId, ev);
             void appendChangeLog(sessionId, ev); // Punkt 3
