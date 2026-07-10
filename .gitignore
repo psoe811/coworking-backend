@@ -7,6 +7,9 @@ dist/
 # Echte Umgebungsvariablen mit Passwörtern — nur .env.example wird versioniert
 .env
 
+# Lokale Docker-Compose-Overrides (z. B. DEV_ENFORCE_ROLES fürs Rollen-Testen) — nur lokal
+docker-compose.override.yml
+
 # Source-Map-Dateien für den kompilierten JS-Output
 *.js.map
 
