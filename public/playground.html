@@ -518,7 +518,30 @@
     saveRecent(s); renderRecentSessions();
   }
   function renameRecentSession(id, newName) { saveRecent(getRecent().map(s => s.id === id ? { ...s, name: newName } : s)); renderRecentSessions(); }
-  function removeRecentSession(id) { saveRecent(getRecent().filter(s => s.id !== id)); renderRecentSessions(); }
+  async function removeRecentSession(id) {
+    if (!confirm('Session wirklich löschen?')) return;
+
+    try {
+      const res = await fetch(`/api/sessions/${id}`, {
+        method: 'DELETE',
+        headers: {
+          'X-Dev-User-Id': currentUser
+        }
+      });
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        alert(err?.error?.message || 'Session konnte nicht gelöscht werden.');
+        return;
+      }
+
+      saveRecent(getRecent().filter(s => s.id !== id));
+      renderRecentSessions();
+    } catch (err) {
+      console.error(err);
+      alert('Server nicht erreichbar.');
+    }
+  }
   function renderRecentSessions() {
     const sessions = getRecent();
     const container = document.getElementById('recent-sessions');
@@ -718,7 +741,14 @@
   }
   function setupLeaveButton() {
     const btn = document.getElementById('btn-leave'); btn.style.display = 'inline-block';
-    btn.onclick = () => { window.history.pushState({}, '', '/playground.html'); location.reload(); };
+    btn.onclick = () => {
+      window.history.pushState(
+              {},
+              '',
+              `/playground.html?user=${encodeURIComponent(currentUser)}`
+      );
+      location.reload();
+    };
   }
 
   // ── Session starten ───────────────────────────────────────────────────────
@@ -757,6 +787,9 @@
   });
 
   renderRecentSessions();
+  setInterval(() => {
+    renderRecentSessions();
+  }, 2000);
   const sessionFromUrl = new URLSearchParams(window.location.search).get('session');
   if (sessionFromUrl) startSession(sessionFromUrl);
 
@@ -1305,3 +1338,4 @@
 
 </body>
 </html>
+
