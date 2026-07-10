@@ -439,6 +439,7 @@
   let draftYdoc = new Y.Doc();
   let groupEditorView = null;
   let draftEditorView = null;
+  let groupProvider = null;   // Referenz auf den /sync-Provider, damit er beim Modus-Wechsel geschlossen werden kann
 
   // ── Editor-Tabs ───────────────────────────────────────────────────────────
   document.querySelectorAll('.editor-tab').forEach(tab => {
@@ -731,7 +732,7 @@
   }
 
   async function loadSessionName(id) {
-    try { const res = await apiFetch(`/api/sessions/${id}`); if (!res.ok) return null; const d = await res.json(); return { name: d.name || null, createdAt: d.created_at || null }; } catch { return null; }
+    try { const res = await apiFetch(`/api/sessions/${id}`); if (!res.ok) return null; const d = await res.json(); return { name: d.name || null, createdAt: d.created_at || null, role: d.your_role || null }; } catch { return null; }
   }
   function setupCopyButton(id) {
     const btn = document.getElementById('btn-copy-id'); btn.style.display = 'inline-block';
@@ -769,6 +770,8 @@
     document.getElementById('session-label').innerHTML = `Session: <strong>${short}</strong>`;
     loadSessionName(id).then(result => {
       if (result?.name) { document.getElementById('session-label').innerHTML = `Session: <strong>${result.name}</strong>`; addRecentSession(id, result.name, result.createdAt); }
+      // Rollen-Badge robust setzen — Fallback, falls das session.role-WS-Event nicht ankommt.
+      if (result?.role) applyRole(result.role, result.role === 'owner' || result.role === 'member');
     });
 
     setupCopyButton(id); setupShareButton(id); setupLeaveButton();
@@ -821,8 +824,11 @@
 
   // ── Gruppen-Editor ────────────────────────────────────────────────────────
   function mountGroupEditor() {
+    // Alten Provider (WS + Awareness) sauber schließen — sonst bleibt bei jedem Wechsel
+    // zu „Gemeinsam" eine Verbindung offen und man erscheint mehrfach in der Teilnehmerliste.
+    if (groupProvider) groupProvider.destroy();
     groupYdoc = new Y.Doc();
-    const provider = new WebsocketProvider(`ws://${window.location.host}/sync/`, sessionId, groupYdoc, { params: { devUser: currentUser } });
+    const provider = groupProvider = new WebsocketProvider(`ws://${window.location.host}/sync/`, sessionId, groupYdoc, { params: { devUser: currentUser } });
     const userColor = USER_COLORS[groupYdoc.clientID % USER_COLORS.length];
     provider.awareness.setLocalState({ user: { id: currentUser, name: currentUser, color: userColor }, name: currentUser, color: userColor, colorLight: userColor + '33' });
     provider.awareness.on('change', () => {
