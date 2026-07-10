@@ -13,7 +13,6 @@ jest.mock('../services/history/history.service', () => ({
   createVersion:        jest.fn().mockResolvedValue({ id: 'v1', scope: 'session', kind: 'manual' }),
   getHistory:           jest.fn().mockResolvedValue([]),
   getVersion:           jest.fn(),
-  getDiff:              jest.fn(),
   listByScope:          jest.fn().mockResolvedValue([]),
   countManual:          jest.fn().mockResolvedValue(0),
   getVersionById:       jest.fn(),

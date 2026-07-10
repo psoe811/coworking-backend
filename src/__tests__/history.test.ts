@@ -8,7 +8,6 @@ jest.mock('../services/history/history.service', () => ({
   createVersion:     jest.fn(),
   getHistory:        jest.fn(),
   getVersion:        jest.fn(),
-  getDiff:           jest.fn(),
   listByScope:       jest.fn().mockResolvedValue([]),
   countManual:       jest.fn().mockResolvedValue(0),
   getVersionById:    jest.fn(),
@@ -41,7 +40,7 @@ jest.mock('y-websocket/bin/utils', () => ({
   setPersistence:    jest.fn(),
 }));
 
-import { createVersion, getHistory, getVersion, getDiff, countManual } from '../services/history/history.service';
+import { createVersion, getHistory, countManual } from '../services/history/history.service';
 import { db } from '../config/db';
 
 const FAKE_VERSION = {
@@ -176,94 +175,6 @@ describe('M7 — Versionsverlauf (Routen)', () => {
     });
   });
 
-  describe('GET /api/sessions/:id/history/:version', () => {
-    it('gibt den exakten Inhalt der angeforderten Version zurück', async () => {
-      (getVersion as jest.Mock).mockResolvedValueOnce(FAKE_VERSION);
-
-      const res = await request(app).get('/api/sessions/session-123/history/1');
-
-      expect(res.status).toBe(200);
-      expect(res.body.content).toBe('SELECT * FROM users');
-      expect(res.body.version_number).toBe(1);
-    });
-
-    it('gibt 404 zurück wenn die Version nicht existiert', async () => {
-      (getVersion as jest.Mock).mockResolvedValueOnce(undefined);
-
-      const res = await request(app).get('/api/sessions/session-123/history/99');
-
-      expect(res.status).toBe(404);
-    });
-
-    it('gibt 400 zurück wenn die Versionsnummer keine Zahl ist', async () => {
-      const res = await request(app).get('/api/sessions/session-123/history/abc');
-
-      expect(res.status).toBe(400);
-    });
-
-    it('ruft den Service mit der korrekten Session-ID und Versionsnummer auf', async () => {
-      (getVersion as jest.Mock).mockResolvedValueOnce(FAKE_VERSION);
-
-      await request(app).get('/api/sessions/session-123/history/1');
-
-      expect(getVersion).toHaveBeenCalledWith('session-123', 1);
-    });
-  });
-
-  describe('GET /api/sessions/:id/history/diff', () => {
-    it('gibt einen Diff mit hinzugefügten (+) und entfernten (-) Zeilen zurück', async () => {
-      (getDiff as jest.Mock).mockResolvedValueOnce({
-        from: 1, to: 2,
-        diff: ['- SELECT * FROM users', '+ SELECT id FROM users'],
-      });
-
-      const res = await request(app).get('/api/sessions/session-123/history/diff?from=1&to=2');
-
-      expect(res.status).toBe(200);
-      expect(res.body.diff).toContain('- SELECT * FROM users');
-      expect(res.body.diff).toContain('+ SELECT id FROM users');
-    });
-
-    it('gibt einen leeren Diff zurück wenn beide Versionen identisch sind', async () => {
-      (getDiff as jest.Mock).mockResolvedValueOnce({ from: 1, to: 2, diff: [] });
-
-      const res = await request(app).get('/api/sessions/session-123/history/diff?from=1&to=2');
-
-      expect(res.status).toBe(200);
-      expect(res.body.diff).toEqual([]);
-    });
-
-    it('gibt 400 zurück wenn der from-Parameter fehlt', async () => {
-      const res = await request(app).get('/api/sessions/session-123/history/diff?to=2');
-      expect(res.status).toBe(400);
-    });
-
-    it('gibt 400 zurück wenn der to-Parameter fehlt', async () => {
-      const res = await request(app).get('/api/sessions/session-123/history/diff?from=1');
-      expect(res.status).toBe(400);
-    });
-
-    it('gibt 400 zurück wenn from kein gültiger Integer ist', async () => {
-      const res = await request(app).get('/api/sessions/session-123/history/diff?from=abc&to=2');
-      expect(res.status).toBe(400);
-    });
-
-    it('gibt 404 zurück wenn eine der angegebenen Versionen nicht existiert', async () => {
-      (getDiff as jest.Mock).mockResolvedValueOnce(undefined);
-
-      const res = await request(app).get('/api/sessions/session-123/history/diff?from=1&to=99');
-
-      expect(res.status).toBe(404);
-    });
-
-    it('ruft den Service mit Session-ID, from und to auf', async () => {
-      (getDiff as jest.Mock).mockResolvedValueOnce({ from: 2, to: 5, diff: [] });
-
-      await request(app).get('/api/sessions/session-123/history/diff?from=2&to=5');
-
-      expect(getDiff).toHaveBeenCalledWith('session-123', 2, 5);
-    });
-  });
 });
 
 // ── Service-Logik Tests ────────────────────────────────────────────────────────
@@ -345,61 +256,6 @@ describe('M7 — History Service (Logik)', () => {
     const params = insertCall[1] as unknown[];
     expect(String(params[params.length - 1])).toContain('"t1"'); // letzter Param = stringified Modell
     expect(v.model_json).toEqual({ nodes: [{ id: 't1' }], edges: [] });
-  });
-
-  it('getDiff markiert geänderte Zeilen korrekt mit + und -', async () => {
-    const makeRow = (vn: number, content: string) => ({
-      id: `id-${vn}`, session_id: 'session-diff', version_number: vn,
-      content, author_id: 'user', created_at: new Date(),
-    });
-    // getDiff holt beide Versionen in einer Query
-    dbQuery
-      .mockResolvedValueOnce({ rows: [makeRow(1, 'Zeile 1\nZeile ALT'), makeRow(2, 'Zeile 1\nZeile NEU')] });
-
-    const { getDiff: svcDiff } = jest.requireActual('../services/history/history.service');
-    const result = await svcDiff('session-diff', 1, 2);
-
-    expect(result?.diff).toContain('- Zeile ALT');
-    expect(result?.diff).toContain('+ Zeile NEU');
-  });
-
-  it('getDiff enthält nur Zeilen die sich tatsächlich geändert haben, nicht unveränderte', async () => {
-    const makeRow = (vn: number, content: string) => ({
-      id: `id-${vn}`, session_id: 'session-partial', version_number: vn,
-      content, author_id: 'user', created_at: new Date(),
-    });
-    dbQuery
-      .mockResolvedValueOnce({ rows: [makeRow(1, 'unverändert\nalt'), makeRow(2, 'unverändert\nneu')] });
-
-    const { getDiff: svcDiff } = jest.requireActual('../services/history/history.service');
-    const result = await svcDiff('session-partial', 1, 2);
-
-    expect(result?.diff.some((l: string) => l.includes('unverändert'))).toBe(false);
-    expect(result?.diff).toContain('- alt');
-    expect(result?.diff).toContain('+ neu');
-  });
-
-  it('getDiff gibt leeres Array zurück wenn beide Versionen identisch sind', async () => {
-    const makeRow = (vn: number) => ({
-      id: `id-${vn}`, session_id: 'session-same', version_number: vn,
-      content: 'identischer Inhalt', author_id: 'user', created_at: new Date(),
-    });
-    dbQuery
-      .mockResolvedValueOnce({ rows: [makeRow(1), makeRow(2)] });
-
-    const { getDiff: svcDiff } = jest.requireActual('../services/history/history.service');
-    const result = await svcDiff('session-same', 1, 2);
-
-    expect(result?.diff).toEqual([]);
-  });
-
-  it('getDiff gibt undefined zurück wenn eine der Versionen nicht existiert', async () => {
-    // Nur Version 1 gefunden, Version 99 existiert nicht → eine Row zurück
-    dbQuery
-      .mockResolvedValueOnce({ rows: [{ id: 'id-1', session_id: 'session-miss', version_number: 1, content: 'inhalt', author_id: 'user', created_at: new Date() }] });
-
-    const { getDiff: svcDiff } = jest.requireActual('../services/history/history.service');
-    expect(await svcDiff('session-miss', 1, 99)).toBeUndefined();
   });
 
   it('getVersion gibt undefined zurück wenn die Version nicht existiert', async () => {

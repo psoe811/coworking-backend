@@ -1,7 +1,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { sendError } from '../../utils/http';
 import {
-    createVersion, getDiff, getHistory, getVersion,
+    createVersion, getHistory, getVersion,
     listByScope, countManual, getVersionById, deleteVersionById, renameVersion, updateVersion,
     upsertAutoVersion,
     SESSION_MANUAL_LIMIT, PERSONAL_MANUAL_LIMIT, HistoryScope,
@@ -17,8 +17,6 @@ import { setActiveVersion, suppressActiveVersionInvalidation } from '../websocke
 export const historyRoutes = Router();
 
 // GET    /sessions/:id/history[?scope=session|personal] – Stände auflisten (Eimer-gefiltert)
-// GET    /sessions/:id/history/diff                     – Diff zwischen zwei Versionen
-// GET    /sessions/:id/history/:version                 – einen Stand laden/inspizieren
 // POST   /sessions/:id/history { content, name?, scope? } – Stand bewusst speichern (409 wenn Eimer voll)
 // DELETE /history/:versionId                            – Stand gezielt löschen
 // PATCH  /history/:versionId { name }                   – Stand umbenennen
@@ -48,53 +46,6 @@ historyRoutes.get('/sessions/:id/history', requireSessionMember, async (req: Req
             return;
         }
         res.json(await getHistory(sessionId, limit, offset));
-    } catch (err) {
-        next(err);
-    }
-});
-
-historyRoutes.get('/sessions/:id/history/diff', requireSessionMember, async (req: Request, res: Response, next: NextFunction) => {
-    const sessionId = req.params.id;
-    const from = Number(req.query.from);
-    const to   = Number(req.query.to);
-
-    if (!req.query.from || !req.query.to || Number.isNaN(from) || Number.isNaN(to)) {
-        sendError(res, 400, 'from und to müssen gültige Versionsnummern sein');
-        return;
-    }
-
-    try {
-        const diff = await getDiff(sessionId, from, to);
-
-        if (!diff) {
-            sendError(res, 404, 'Versionen für Diff nicht gefunden');
-            return;
-        }
-
-        res.json(diff);
-    } catch (err) {
-        next(err);
-    }
-});
-
-historyRoutes.get('/sessions/:id/history/:version', requireSessionMember, async (req: Request, res: Response, next: NextFunction) => {
-    const sessionId     = req.params.id;
-    const versionNumber = Number(req.params.version);
-
-    if (Number.isNaN(versionNumber)) {
-        sendError(res, 400, 'Version muss eine gültige Zahl sein');
-        return;
-    }
-
-    try {
-        const version = await getVersion(sessionId, versionNumber);
-
-        if (!version) {
-            sendError(res, 404, 'Version nicht gefunden');
-            return;
-        }
-
-        res.json(version);
     } catch (err) {
         next(err);
     }

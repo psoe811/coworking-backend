@@ -158,7 +158,7 @@ export type WSEvent =
   | { type: 'change_awareness'; payload: ChangeRecord }
   | { type: 'semantic_conflict'; payload: ChangeRecord & { severity: 'info' | 'warning'; victim: { userId: string; name?: string } } }
   | { type: 'comment.created' | 'comment.updated' | 'comment.deleted'; payload: Comment | { id: string } }
-  | { type: 'review.created' | 'review.feedback_added' | 'review.closed' | 'review.claimed'; payload: ReviewAggregate }
+  | { type: 'review.created' | 'review.feedback_added' | 'review.closed'; payload: ReviewAggregate }
   | { type: 'task.created' | 'task.updated'; payload: SessionTask } | { type: 'task.deleted'; payload: { id: string } }
   | { type: 'chat.message'; payload: { id: string; session_id: string; user_id: string; content: string; created_at: string } }
   | { type: 'history.restored'; payload: { version: number; by: string } }
@@ -170,7 +170,6 @@ export type WSEvent =
 // Sessions:   GET /api/sessions[?active=true] · GET /api/sessions/:id · GET/POST/DELETE …/members · POST …/invite · POST …/join · POST …/join-self (→ spectator)
 // Doc/Export: GET /api/sessions/:id/export            → { document:{text, model}, comments, reviews, history }
 // History:    GET /api/sessions/:id/history[?scope=session|personal] → HistoryVersion[]
-//             GET /api/sessions/:id/history/:version  → HistoryVersion
 //             POST /api/sessions/:id/history (SaveStateBody) → 201 HistoryVersion | 409 BucketFullError
 //             DELETE /api/history/:versionId · PATCH /api/history/:versionId { name }  ODER { content?, model_json? } (atomar, id bleibt)
 //             POST /api/sessions/:id/history/:version/restore  (owner) → HistoryVersion (FE spielt content+model_json ein)
@@ -179,7 +178,6 @@ export type WSEvent =
 // Reviews:    POST /api/reviews (CreateReviewBody) → 201 ReviewAggregate
 //             POST /api/reviews/:id/feedback (AddFeedbackBody) → ReviewAggregate
 //             POST /api/reviews/:id/close · GET /api/reviews/:id → ReviewAggregate
-//             POST /api/reviews/:id/claim → ReviewAggregate  (Aufrufer trägt sich als Assignee ein; WS: review.claimed)
 //             GET /api/sessions/:id/reviews → ReviewListItem[]  (mit feedback/assignees/version_number, ohne version.content)
 // Comments:   POST /api/sessions/:id/comments (CreateCommentBody) · GET …/comments (spectator → 403)
 //             PATCH /api/comments/:id/resolve|reopen · DELETE /api/comments/:id
