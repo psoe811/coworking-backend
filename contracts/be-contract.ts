@@ -161,6 +161,7 @@ export type WSEvent =
   | { type: 'review.created' | 'review.feedback_added' | 'review.closed'; payload: ReviewAggregate }
   | { type: 'task.created' | 'task.updated'; payload: SessionTask } | { type: 'task.deleted'; payload: { id: string } }
   | { type: 'chat.message'; payload: { id: string; session_id: string; user_id: string; content: string; created_at: string } }
+  | { type: 'chat.deleted'; payload: { id: string } }
   | { type: 'history.restored'; payload: { version: number; by: string } }
   | { type: 'history.created' | 'history.updated'; payload: { version_number: number; name: string | null; author: string } }
   | { type: 'history.active_version'; payload: { version_id: string | null } }  // sessionweite „Aktuell geladen"-Markierung
@@ -184,6 +185,6 @@ export type WSEvent =
 // Drafts:     GET · PUT (content, model_json?, base_snapshot?) · DELETE /api/sessions/:id/draft
 //             POST …/draft/publish (PublishDraftBody) → schreibt in Live-Doc + WS draft.published, { mode }; 409 bei veralteter Basis (replace: StaleReplaceError, confirmReplace erzwingt)
 // Tasks:      POST/GET /api/sessions/:id/tasks · PATCH/DELETE /api/tasks/:taskId
-// Chat:       POST/GET /api/sessions/:id/chat
+// Chat:       POST/GET /api/sessions/:id/chat · DELETE /api/chat/:messageId (Autor/Owner → 204; WS: chat.deleted)
 // Notifs:     GET /api/notifications · GET …/unread-count · POST …/read
 // Me:         GET /api/me/export   (DSGVO)
