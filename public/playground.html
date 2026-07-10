@@ -636,6 +636,11 @@
           badge.textContent = unreadChat > 9 ? '9+' : unreadChat;
         }
       }
+      if (msg.type === 'chat.deleted') {
+        // Löscht bei ALLEN anderen offenen Clients live mit — Backend erlaubt Autor ODER
+        // Session-Owner (Moderation), daher kann das auch fremde eigene Nachrichten treffen.
+        markChatMessageDeleted(msg.payload.id);
+      }
       if (msg.type === 'history.created') {
         // Broadcast kommt nur bei scope='session' (siehe history/routes.ts) — persönliche
         // Stände lösen kein Event aus. Deshalb nur im gemeinsamen Editor-Modus reagieren.
@@ -1290,6 +1295,13 @@
       messages.forEach(msg => renderChatMessage(msg, false));
     } catch {}
   }
+  function markChatMessageDeleted(id) {
+    const el = document.querySelector(`.chat-msg[data-id="${id}"]`);
+    if (!el) return;
+    el.querySelector('.chat-bubble').innerHTML = '<em>Nachricht gelöscht</em>';
+    el.querySelector('.chat-bubble').classList.add('deleted');
+    el.querySelector('.chat-delete')?.remove();
+  }
   function renderChatMessage(msg, scroll = true) {
     const list = document.getElementById('chat-list');
     const isOwn = msg.user_id === currentUser;
@@ -1305,10 +1317,22 @@
       </div>
     `;
     if (isOwn) {
-      el.querySelector('.chat-delete').addEventListener('click', () => {
-        el.querySelector('.chat-bubble').innerHTML = '<em>Nachricht gelöscht</em>';
-        el.querySelector('.chat-bubble').classList.add('deleted');
-        el.querySelector('.chat-delete').remove();
+      el.querySelector('.chat-delete').addEventListener('click', async () => {
+        // Ohne id (z. B. sehr alte Nachricht vor der id-Umstellung) kann nicht serverseitig
+        // gelöscht werden — dann nur lokal ausblenden statt eine 404-Anfrage zu schicken.
+        if (!msg.id) { markChatMessageDeleted(msg.id); return; }
+        try {
+          const res = await apiFetch(`/api/chat/${msg.id}`, { method: 'DELETE' });
+          if (res.status === 204 || res.status === 404) {
+            markChatMessageDeleted(msg.id);
+          } else if (res.status === 403) {
+            alert('Keine Berechtigung zum Löschen dieser Nachricht.');
+          } else {
+            alert('Löschen fehlgeschlagen. Bitte später erneut versuchen.');
+          }
+        } catch {
+          alert('Löschen fehlgeschlagen — keine Verbindung zum Server.');
+        }
       });
     }
     list.appendChild(el);
@@ -1338,4 +1362,3 @@
 
 </body>
 </html>
-
