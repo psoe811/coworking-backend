@@ -616,7 +616,12 @@
       if (msg.type === 'history.created') {
         // Broadcast kommt nur bei scope='session' (siehe history/routes.ts) — persönliche
         // Stände lösen kein Event aus. Deshalb nur im gemeinsamen Editor-Modus reagieren.
-        if (currentMode === 'group') {
+        // Eigene Speicherungen NICHT nochmal über WS verarbeiten — der Save-Handler ruft
+        // bei Erfolg bereits selbst loadHistory() auf. Ohne diesen Ausschluss liefe der
+        // eigene WS-Echo parallel zum lokalen Aufruf und dupliziert die Liste (zwei
+        // überlappende loadHistory()-Fetches, siehe auch comment.created/chat.message,
+        // die aus demselben Grund den eigenen Absender ausschließen).
+        if (currentMode === 'group' && msg.payload?.author !== currentUser) {
           if (document.querySelector('.panel-tab[data-tab="history"]')?.classList.contains('active')) {
             loadHistory();
           } else {
