@@ -23,6 +23,9 @@ RUN npm ci --omit=dev
 
 COPY --from=builder /app/dist ./dist
 COPY db ./db
+# public/ = M10 SQL-Playground (wird im Dev-Modus unter / ausgeliefert; in Prod ungenutzt).
+# Nötig, weil das Compose das Image mit NODE_ENV=development fährt.
+COPY public ./public
 
 EXPOSE 3000
 
