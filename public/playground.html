@@ -259,7 +259,7 @@
     <div id="right-panel">
       <div class="panel-tabs">
         <button class="panel-tab active" data-tab="comments">Kommentare</button>
-        <button class="panel-tab" data-tab="history">Verlauf</button>
+        <button class="panel-tab" data-tab="history">Verlauf <span id="history-badge" class="tab-badge" style="display:none"></span></button>
         <button class="panel-tab" data-tab="reviews">Reviews <span id="review-badge" class="tab-badge" style="display:none"></span></button>
         <button class="panel-tab" data-tab="chat">Chat <span id="chat-badge" class="tab-badge" style="display:none"></span></button>
         <button class="panel-tab-close" id="btn-toggle-panel">✕</button>
@@ -613,6 +613,19 @@
           badge.textContent = unreadChat > 9 ? '9+' : unreadChat;
         }
       }
+      if (msg.type === 'history.created') {
+        // Broadcast kommt nur bei scope='session' (siehe history/routes.ts) — persönliche
+        // Stände lösen kein Event aus. Deshalb nur im gemeinsamen Editor-Modus reagieren.
+        if (currentMode === 'group') {
+          if (document.querySelector('.panel-tab[data-tab="history"]')?.classList.contains('active')) {
+            loadHistory();
+          } else {
+            const badge = document.getElementById('history-badge');
+            badge.style.display = 'inline-block';
+            badge.textContent = '!';
+          }
+        }
+      }
       if (msg.type === 'semantic_conflict') {
         const p = msg.payload;
         console.debug('[semantic_conflict RAW]', p); // TEMPORÄR zum Debuggen — später wieder entfernen
@@ -927,6 +940,7 @@
 
   // ── History laden + anzeigen ──────────────────────────────────────────────
   async function loadHistory() {
+    document.getElementById('history-badge').style.display = 'none';
     const list = document.getElementById('history-list');
     const empty = document.getElementById('history-empty');
     list.innerHTML = '';
