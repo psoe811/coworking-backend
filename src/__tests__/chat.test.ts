@@ -21,6 +21,7 @@ jest.mock('../config/redis', () => ({
 import { app } from '../app';
 
 beforeEach(() => jest.clearAllMocks());
+afterEach(() => { delete process.env.DEV_ENFORCE_ROLES; }); // Rollen-Enforcement nach 403-Test zurücksetzen
 
 describe('WP3 — Session-Chat', () => {
   it('POST /api/sessions/:id/chat → 200 und broadcastet chat.message', async () => {
@@ -28,6 +29,7 @@ describe('WP3 — Session-Chat', () => {
     expect(res.status).toBe(200);
     expect(res.body.content).toBe('hallo team');
     expect(res.body.user_id).toBe('dev-user');
+    expect(typeof res.body.id).toBe('string'); // id für Referenzierung (z. B. Löschen)
     // broadcastToSession → redis.publish auf den Session-Kanal
     expect(redis.publish as jest.Mock).toHaveBeenCalledWith(
       'session:s1:events',
@@ -47,5 +49,40 @@ describe('WP3 — Session-Chat', () => {
     const res = await request(app).get('/api/sessions/s1/chat');
     expect(res.status).toBe(200);
     expect(res.body[0].content).toBe('hallo');
+  });
+
+  it('DELETE /api/chat/:messageId → 204 wenn der Autor seine eigene Nachricht löscht + Broadcast chat.deleted', async () => {
+    (db.query as jest.Mock)
+      .mockResolvedValueOnce({ rows: [{ user_id: 'dev-user', session_id: 's1' }] }) // Nachricht-Lookup
+      .mockResolvedValueOnce({ rows: [] }); // DELETE
+    const res = await request(app).delete('/api/chat/msg-1');
+    expect(res.status).toBe(204);
+    expect(redis.publish as jest.Mock).toHaveBeenCalledWith(
+      'session:s1:events',
+      expect.stringContaining('chat.deleted'),
+    );
+  });
+
+  it('DELETE /api/chat/:messageId → 204 wenn der Owner eine fremde Nachricht löscht (Dev = owner)', async () => {
+    (db.query as jest.Mock)
+      .mockResolvedValueOnce({ rows: [{ user_id: 'jemand-anders', session_id: 's1' }] })
+      .mockResolvedValueOnce({ rows: [] });
+    const res = await request(app).delete('/api/chat/msg-2');
+    expect(res.status).toBe(204);
+  });
+
+  it('DELETE /api/chat/:messageId → 404 wenn die Nachricht nicht existiert', async () => {
+    (db.query as jest.Mock).mockResolvedValueOnce({ rows: [] });
+    const res = await request(app).delete('/api/chat/nicht-da');
+    expect(res.status).toBe(404);
+  });
+
+  it('DELETE /api/chat/:messageId → 403 wenn weder Autor noch Owner (echte Rollenprüfung)', async () => {
+    process.env.DEV_ENFORCE_ROLES = 'true'; // Dev-owner-Kurzschluss aus → echte Rolle zählt
+    (db.query as jest.Mock)
+      .mockResolvedValueOnce({ rows: [{ user_id: 'jemand-anders', session_id: 's1' }] }) // Nachricht
+      .mockResolvedValueOnce({ rows: [] }); // getSessionRole → keine Rolle → nicht owner
+    const res = await request(app).delete('/api/chat/msg-3');
+    expect(res.status).toBe(403);
   });
 });
