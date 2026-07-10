@@ -1,4 +1,4 @@
-import { Server } from 'http';
+import { Server, IncomingMessage } from 'http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { setupWSConnection, setPersistence, docs as yjsDocs } from 'y-websocket/bin/utils';
 import { redis, subscriber } from '../../config/redis';
@@ -52,6 +52,32 @@ function authorOf(ydoc: Y.Doc, yjsClientId: number): User {
 }
 const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let wss: WebSocketServer | null = null;
+
+// ── Kanal 2 (M10/2-Kanäle) — separater WS-Kanal NUR für JSON-Events ────────────
+// /sync/:id   = reiner Yjs-BINÄR-Kanal (y-websocket) — trägt KEINE JSON-Frames mehr.
+// /events/:id = reiner JSON-Kanal: session.role + alle WS-Events (comment.*, review.*,
+//               change_awareness, semantic_conflict, history.*, draft.*, task.*, chat.*).
+// So sieht der y-websocket-Client keine Text-Frames mehr → kein Decoding-Fehler mehr.
+let eventWss: WebSocketServer | null = null;
+const eventConnections = new Map<string, Set<WebSocket>>();
+const eventConnUsers = new Map<unknown, string>();
+
+// Redis-Subscription pro Session referenzzählen — Sync- UND Event-Sockets halten sie am Leben.
+// Aufruf VOR dem Hinzufügen des Sockets (subscribe bei erstem), NACH dem Entfernen (unsubscribe bei letztem).
+function subscribeSession(sessionId: string): void {
+  const total = (sessionConnections.get(sessionId)?.size ?? 0) + (eventConnections.get(sessionId)?.size ?? 0);
+  if (total === 0) {
+    subscriber.subscribe(`session:${sessionId}:events`)
+      .catch((err) => logger.error({ err, sessionId }, '[Pub/Sub] Subscribe Fehler'));
+  }
+}
+function unsubscribeSessionIfIdle(sessionId: string): void {
+  const total = (sessionConnections.get(sessionId)?.size ?? 0) + (eventConnections.get(sessionId)?.size ?? 0);
+  if (total === 0) {
+    subscriber.unsubscribe(`session:${sessionId}:events`)
+      .catch((err) => logger.error({ err, sessionId }, '[Pub/Sub] Unsubscribe Fehler'));
+  }
+}
 
 const DEBOUNCE_MS = 5000;
 
@@ -118,7 +144,8 @@ subscriber.on('message', (channel: string, message: string) => {
   const match = channel.match(/^session:(.+):events$/);
   if (!match) return;
   const sessionId = match[1];
-  const connections = sessionConnections.get(sessionId);
+  // JSON-Events gehen NUR an den Event-Kanal (nicht mehr an die Yjs-Sync-Sockets).
+  const connections = eventConnections.get(sessionId);
   if (!connections) return;
   connections.forEach((ws) => {
     if (ws.readyState === ws.OPEN) ws.send(message);
@@ -291,97 +318,92 @@ setPersistence({
   },
 });
 
+// Gemeinsame Upgrade-Prüfung für /sync UND /events: Session existiert? Token/Dev-Rolle gültig?
+// Mitglied? Rolle auflösen. Setzt authUserId/authUserName/sessionRole am request. false = ablehnen.
+async function resolveWsUpgrade(request: IncomingMessage, sessionId: string): Promise<boolean> {
+  if (!isUuid(sessionId)) {
+    logger.warn({ sessionId }, '[WS] Ungültige Session-ID — abgelehnt');
+    return false;
+  }
+  try {
+    const result = await db.query('SELECT id FROM sessions WHERE id = $1', [sessionId]);
+    if (result.rows.length === 0) {
+      logger.warn({ sessionId }, '[WS] Session nicht gefunden — abgelehnt');
+      return false;
+    }
+  } catch {
+    return false;
+  }
+
+  const serviceUrl = process.env.AUTH_SERVICE_URL;
+  if (serviceUrl) {
+    const urlParams = new URL(request.url ?? '', 'http://localhost');
+    const token = urlParams.searchParams.get('token');
+    if (!token) return false;
+    const user = await validateToken(token, serviceUrl);
+    if (!user) return false;
+    (request as IncomingMessage & { authUserId?: string; authUserName?: string }).authUserId = user.id;
+    (request as IncomingMessage & { authUserName?: string }).authUserName = user.name;
+    try {
+      if (!await checkSessionMembership(user.id, sessionId)) {
+        logger.warn({ sessionId, userId: user.id }, '[WS] N1: Kein Mitglied — abgelehnt');
+        return false;
+      }
+      (request as IncomingMessage & { sessionRole?: SessionRole }).sessionRole =
+        (await getSessionRole(user.id, sessionId)) ?? undefined;
+    } catch {
+      return false;
+    }
+  } else if (devEnforcesRoles()) {
+    // Dev-only: lokales Multi-Rollen-Testen ohne echten Auth-Service (Query-Param devUser,
+    // weil Browser-WebSockets keine Custom-Header setzen können).
+    const urlParams = new URL(request.url ?? '', 'http://localhost');
+    const userId = urlParams.searchParams.get('devUser') || 'dev-user';
+    (request as IncomingMessage & { authUserId?: string }).authUserId = userId;
+    try {
+      if (!await checkSessionMembership(userId, sessionId)) {
+        logger.warn({ sessionId, userId }, '[WS] Dev-Rollen-Test: Kein Mitglied — abgelehnt');
+        return false;
+      }
+      (request as IncomingMessage & { sessionRole?: SessionRole }).sessionRole =
+        (await getSessionRole(userId, sessionId)) ?? undefined;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function setupWebSocketServer(server: Server): void {
   const localWss = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD });
   wss = localWss;
+  // Zweiter WS-Server (noServer) für den reinen JSON-Event-Kanal /events.
+  const localEventWss = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD });
+  eventWss = localEventWss;
 
-  // ── M5 Fix — Validierung im upgrade Event ────────────
+  // ── Upgrade: /sync = Yjs-Binärkanal, /events = JSON-Event-Kanal (M10/2-Kanäle) ─
   server.on('upgrade', async (request, socket, head) => {
-    if (!request.url?.startsWith('/sync/')) {
+    const url = request.url ?? '';
+    const isSync = url.startsWith('/sync/');
+    const isEvents = url.startsWith('/events/');
+    if (!isSync && !isEvents) {
       socket.destroy();
       return;
     }
 
-    const sessionId = request.url.replace(/\/sync\/([^?]*).*/, '$1');
+    const prefix = isSync ? '/sync/' : '/events/';
+    const sessionId = url.slice(prefix.length).replace(/\?.*$/, '');
 
-    if (!isUuid(sessionId)) {
-      logger.warn({ sessionId }, '[WS] Ungültige Session-ID — abgelehnt');
+    // Gleiche Auth/Rollen-Auflösung für beide Kanäle (UUID + Session-Existenz + Token/Rolle).
+    if (!(await resolveWsUpgrade(request, sessionId))) {
       socket.destroy();
       return;
     }
-
-    try {
-      const result = await db.query(
-        'SELECT id FROM sessions WHERE id = $1',
-        [sessionId]
-      );
-      if (result.rows.length === 0) {
-        logger.warn({ sessionId }, '[WS] Session nicht gefunden — abgelehnt');
-        socket.destroy();
-        return;
-      }
-    } catch {
-      socket.destroy();
-      return;
-    }
-
-    // ── M12 — Token-Validierung (aktiviert wenn AUTH_SERVICE_URL gesetzt) ──────
-    const serviceUrl = process.env.AUTH_SERVICE_URL;
-    if (serviceUrl) {
-      const urlParams = new URL(request.url, 'http://localhost');
-      const token = urlParams.searchParams.get('token');
-      if (!token) {
-        socket.destroy();
-        return;
-      }
-      const user = await validateToken(token, serviceUrl);
-      if (!user) {
-        socket.destroy();
-        return;
-      }
-      (request as typeof request & { authUserId?: string; authUserName?: string }).authUserId = user.id;
-      (request as typeof request & { authUserName?: string }).authUserName = user.name;
-
-      // N1: Mitgliedschaftsprüfung — nur Mitglieder dürfen die Session per WS öffnen.
-      // Zusätzlich die Rolle ermitteln (für das Schreib-Gating im connection-Handler).
-      try {
-        if (!await checkSessionMembership(user.id, sessionId)) {
-          logger.warn({ sessionId, userId: user.id }, '[WS] N1: Kein Mitglied — abgelehnt');
-          socket.destroy();
-          return;
-        }
-        (request as typeof request & { sessionRole?: SessionRole }).sessionRole =
-          (await getSessionRole(user.id, sessionId)) ?? undefined;
-      } catch {
-        socket.destroy();
-        return;
-      }
-    } else if (devEnforcesRoles()) {
-      // Dev-only Gegenstück zum Token-Zweig oben: erlaubt lokales Multi-Rollen-Testen ohne
-      // echten Auth-Service. Browser-WebSockets können keine Custom-Header setzen, daher hier
-      // ein Query-Param statt des X-Dev-User-Id-Headers (REST-Pfad, siehe middleware/auth.ts).
-      const urlParams = new URL(request.url, 'http://localhost');
-      const userId = urlParams.searchParams.get('devUser') || 'dev-user';
-      (request as typeof request & { authUserId?: string }).authUserId = userId;
-      try {
-        if (!await checkSessionMembership(userId, sessionId)) {
-          logger.warn({ sessionId, userId }, '[WS] Dev-Rollen-Test: Kein Mitglied — abgelehnt');
-          socket.destroy();
-          return;
-        }
-        (request as typeof request & { sessionRole?: SessionRole }).sessionRole =
-          (await getSessionRole(userId, sessionId)) ?? undefined;
-      } catch {
-        socket.destroy();
-        return;
-      }
-    }
-
-    // Session-ID einmal extrahiert — für den connection-Handler weitergeben
     (request as typeof request & { sessionId?: string }).sessionId = sessionId;
 
-    localWss.handleUpgrade(request, socket, head, (ws) => {
-      localWss.emit('connection', ws, request);
+    const target = isSync ? localWss : localEventWss;
+    target.handleUpgrade(request, socket, head, (ws) => {
+      target.emit('connection', ws, request);
     });
   });
 
@@ -406,13 +428,8 @@ export function setupWebSocketServer(server: Server): void {
 
     logger.info({ sessionId, userId, connId }, '[WS] connect');
 
-    const isFirstLocalConnection = !sessionConnections.has(sessionId);
-    if (isFirstLocalConnection) {
-      sessionConnections.set(sessionId, new Set());
-      // Erste lokale Verbindung für diese Session: Pub/Sub-Kanal abonnieren
-      subscriber.subscribe(`session:${sessionId}:events`)
-        .catch((err) => logger.error({ err, sessionId }, '[Pub/Sub] Subscribe Fehler'));
-    }
+    subscribeSession(sessionId); // VOR dem Hinzufügen (subscribe nur bei erster Verbindung der Session)
+    if (!sessionConnections.has(sessionId)) sessionConnections.set(sessionId, new Set());
     sessionConnections.get(sessionId)?.add(ws);
 
     redis.set(presenceKey, '1', 'EX', PRESENCE_TTL)
@@ -429,29 +446,14 @@ export function setupWebSocketServer(server: Server): void {
     const role = (request as typeof request & { sessionRole?: SessionRole }).sessionRole;
     const canEdit = (!process.env.AUTH_SERVICE_URL && !devEnforcesRoles()) || role === 'owner' || role === 'member';
 
-    // FIX (M10): Yjs-Handshake ZUERST aufsetzen, dann erst session.role senden.
-    // y-websocket erwartet als erste WS-Nachricht einen binären Yjs-Sync-Step. Kommt vorher
-    // ein JSON-Frame, interpretiert y-websocket ihn als kaputte Binary-Message
-    // → "Unexpected end of array" in decoding.js und der Sync bricht ab.
+    // /sync ist ein REINER Yjs-Binärkanal (M10/2-Kanäle) — hier werden KEINE JSON-Frames mehr
+    // gesendet. session.role + alle WS-Events laufen über den separaten /events-Kanal (unten).
     if (canEdit) {
       setupWSConnection(ws, request, { docName: sessionId, gc: true });
     } else {
       // viewer/reviewer: lesen + Awareness ja, aber eingehende Yjs-Schreib-Updates werden verworfen.
       setupReadonlyConnection(ws, request, sessionId);
     }
-
-    // session.role NACH dem Yjs-Handshake schicken (FE schaltet Editor read-only). 50 ms Puffer reicht.
-    // active_version_id: Initialwert für neu (bzw. wieder-)verbindende Tabs, damit sie sofort
-    // dieselbe "Aktuell geladen"-Markierung sehen wie alle anderen, statt erst auf das nächste
-    // history.active_version-Broadcast warten zu müssen.
-    setTimeout(() => {
-      if (ws.readyState === ws.OPEN) {
-        ws.send(JSON.stringify({
-          type: 'session.role',
-          payload: { role: role ?? 'owner', can_edit: canEdit, active_version_id: getActiveVersion(sessionId) },
-        }));
-      }
-    }, 50);
 
     ws.on('close', () => {
       // Persönlicher Auto-Stand „mein letzter Stand": bei JEDEM Disconnect den aktuellen
@@ -480,7 +482,7 @@ export function setupWebSocketServer(server: Server): void {
 
       sessionConnections.get(sessionId)?.delete(ws);
       if (sessionConnections.get(sessionId)?.size === 0) {
-        // Letzte lokale Verbindung weg: Debounce-Timer canceln (writeState übernimmt den finalen Save).
+        // Letzte Sync-Verbindung weg: Debounce-Timer canceln (writeState übernimmt den finalen Save).
         const pendingTimer = saveTimers.get(sessionId);
         if (pendingTimer) {
           clearTimeout(pendingTimer);
@@ -489,11 +491,39 @@ export function setupWebSocketServer(server: Server): void {
         sessionConnections.delete(sessionId);
         resetSession(sessionId);      // Schicht-2-Zustand (Text) aufräumen
         resetModelSession(sessionId); // Schicht-2-Zustand (Modell) aufräumen
-        // Pub/Sub-Kanal abbestellen
-        subscriber.unsubscribe(`session:${sessionId}:events`)
-          .catch((err) => logger.error({ err, sessionId }, '[Pub/Sub] Unsubscribe Fehler'));
       }
+      // Pub/Sub erst abbestellen, wenn AUCH kein Event-Socket der Session mehr offen ist.
+      unsubscribeSessionIfIdle(sessionId);
       logger.info({ sessionId, userId }, '[WS] disconnect');
+    });
+  });
+
+  // ── /events-Kanal: reine JSON-Events (session.role + alle WS-Events) ─────────
+  localEventWss.on('connection', (ws, request) => {
+    const augmented = request as typeof request & { authUserId?: string; sessionId?: string; sessionRole?: SessionRole };
+    const sessionId = augmented.sessionId ?? 'unknown';
+    const userId = augmented.authUserId ?? 'dev-user';
+    const role = augmented.sessionRole;
+    const canEdit = (!process.env.AUTH_SERVICE_URL && !devEnforcesRoles()) || role === 'owner' || role === 'member';
+
+    subscribeSession(sessionId); // VOR dem Hinzufügen
+    if (!eventConnections.has(sessionId)) eventConnections.set(sessionId, new Set());
+    eventConnections.get(sessionId)?.add(ws);
+    eventConnUsers.set(ws, userId);
+    logger.info({ sessionId, userId }, '[WS/events] connect');
+
+    // Reiner JSON-Kanal → session.role darf sofort der erste Frame sein (kein Yjs-Handshake-Konflikt).
+    ws.send(JSON.stringify({
+      type: 'session.role',
+      payload: { role: role ?? 'owner', can_edit: canEdit, active_version_id: getActiveVersion(sessionId) },
+    }));
+
+    ws.on('close', () => {
+      eventConnections.get(sessionId)?.delete(ws);
+      if (eventConnections.get(sessionId)?.size === 0) eventConnections.delete(sessionId);
+      eventConnUsers.delete(ws);
+      unsubscribeSessionIfIdle(sessionId);
+      logger.info({ sessionId, userId }, '[WS/events] disconnect');
     });
   });
 }
@@ -508,9 +538,17 @@ export { broadcastToSession };
 // neu verbindet und dabei die aktuelle Rolle/Mitgliedschaft frisch auflöst.
 export function disconnectUserFromSession(sessionId: string, userId: string): void {
   const conns = sessionConnections.get(sessionId);
-  if (!conns) return;
-  for (const ws of conns) {
-    if (connUsers.get(ws) === userId) ws.close(4001, 'role-changed');
+  if (conns) {
+    for (const ws of conns) {
+      if (connUsers.get(ws) === userId) ws.close(4001, 'role-changed');
+    }
+  }
+  // Auch den Event-Kanal des Nutzers trennen → beim Reconnect wird die neue Rolle frisch aufgelöst.
+  const evts = eventConnections.get(sessionId);
+  if (evts) {
+    for (const ws of evts) {
+      if (eventConnUsers.get(ws) === userId) ws.close(4001, 'role-changed');
+    }
   }
 }
 
@@ -558,11 +596,16 @@ export async function closeWebSocketServer(): Promise<void> {
     logger.info(`[Shutdown] ${flushPromises.length} Session(s) gespeichert`);
   }
 
-  // Jetzt alle Verbindungen trennen
+  // Jetzt alle Verbindungen trennen (Sync- UND Event-Kanal)
   sessionConnections.forEach((clients) => {
     clients.forEach((ws) => ws.terminate());
   });
   sessionConnections.clear();
+  eventConnections.forEach((clients) => {
+    clients.forEach((ws) => ws.terminate());
+  });
+  eventConnections.clear();
+  if (eventWss) { eventWss.close(); eventWss = null; }
 
   return new Promise((resolve) => {
     wss!.close(() => {
