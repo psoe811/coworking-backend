@@ -6,9 +6,10 @@ import { docs as yjsDocs } from 'y-websocket/bin/utils';
 import { sendError } from '../../utils/http';
 import { requireSessionMember, ensureModelEditor, checkSessionOwner } from '../../middleware/authorization';
 import { upsertDraft, getDraft, deleteDraft } from './drafts.service';
-import { buildPreSnapshot } from '../websocket/controller';
+import { buildPreSnapshot, seedAndNotifyLoad, suppressModelDuring } from '../websocket/controller';
 import { broadcastToSession } from '../../utils/broadcast';
 import { elements, edges, toPlainModel } from '../collaboration/model.types';
+import { modelOf } from '../collaboration/modelTracker';
 
 export const draftRoutes = Router();
 
@@ -173,7 +174,9 @@ draftRoutes.post('/sessions/:id/draft/publish', requireSessionMember, async (req
     const nodesToWrite = mode === 'merge' && baseSnapshot ? diffChanged(baseSnapshot.nodes, draftNodes) : draftNodes;
     const edgesToWrite = mode === 'merge' && baseSnapshot ? diffChanged(baseSnapshot.edges, draftEdges) : draftEdges;
 
-    liveDoc.transact(() => {
+    // Publish-Write in die Suppress-Klammer: der Server-Modell-Observer überspringt dabei die
+    // Frische-Konfliktlogik → replace/merge lösen NIE ein Konflikt-Fenster aus, nur die Publish-Meldung.
+    suppressModelDuring(sessionId, () => liveDoc.transact(() => {
       const elMap = elements(liveDoc);
       const edgeArr = edges(liveDoc);
 
@@ -207,9 +210,18 @@ draftRoutes.post('/sessions/:id/draft/publish', requireSessionMember, async (req
           edgeArr.push([ye]);
         }
       }
-    });
+    }));
 
     broadcastToSession(sessionId, { type: 'draft.published', payload: { by: req.user!.id, mode } });
+
+    // Wie beim Restore: Diff-Basis auf den neuen geteilten Stand seeden UND die PRIVAT arbeitenden
+    // anderen Nutzer über die Glocke informieren (Wer + Was). Wer GEMEINSAM ist, bekommt Dialog/Toast
+    // im FE (via draft.published — replace = Dialog, merge = Toast).
+    const publishDetail = mode === 'replace'
+      ? 'seinen privaten Stand ersetzend in den gemeinsamen integriert'
+      : 'seinen privaten Stand additiv (merge) integriert';
+    seedAndNotifyLoad(sessionId, req.user!.id, modelOf(liveDoc), publishDetail);
+
     res.json({ mode });
   } catch (err) {
     next(err);

@@ -95,6 +95,7 @@ CREATE TABLE IF NOT EXISTS notifications (
     session_id UUID REFERENCES sessions(id) ON DELETE CASCADE,
     type       VARCHAR(50) NOT NULL,
     ref_id     UUID,
+    data       JSONB,          -- optionale Zusatzinfos je Typ (z.B. { actor, versionName } bei 'load')
     read_at    TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

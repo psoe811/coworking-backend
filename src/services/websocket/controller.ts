@@ -10,10 +10,11 @@ import { logger } from '../../config/logger';
 import * as Y from 'yjs';
 import { upsertAutoVersion } from '../history/history.service';
 import { onTextChange, onAwareness, resetSession, User } from '../collaboration/changeTracker';
-import { onModelChange, seedModel, resetModelSession, modelOf } from '../collaboration/modelTracker';
+import { onModelChange, seedModel, resetModelSession, modelOf, PlainModel } from '../collaboration/modelTracker';
 import { elements as modelElements, edges as modelEdges } from '../collaboration/model.types';
 import { appendChangeLog } from '../changelog/changelog.service';
-import { notifyConflict } from '../notifications/notification.service';
+import { notifyConflict, createNotification } from '../notifications/notification.service';
+import { ConflictPayload } from '../collaboration/awareness.types';
 import { isUuid } from '../../utils/validation';
 import { broadcastToSession } from '../../utils/broadcast';
 
@@ -33,14 +34,65 @@ function isUserActive(sessionId: string, userId: string): boolean {
   return false;
 }
 
-// A2 — Konflikt dauerhaft an das Opfer melden (gedrosselt, defensiv).
-function notifyConflictThrottled(sessionId: string, victimUserId: string | undefined): void {
+// Sprechende Detail-Zeile für die Konflikt-Notification (Was ist mit dem Inhalt des Opfers passiert).
+function conflictDetail(p: ConflictPayload): string {
+  const label = (p.how?.before as { label?: string } | undefined)?.label;
+  const elName = label ? `„${label}"` : (p.where?.elementId ? 'einen Knoten' : (p.where?.edgeId ? 'eine Kante' : 'ein Element'));
+  switch (p.what) {
+    case 'node.deleted': return `deinen Knoten ${elName} gelöscht`;
+    case 'edge.deleted': return 'deine Kante gelöscht';
+    case 'delete':       return 'deinen Inhalt überschrieben/gelöscht';
+    default:             return `deine Änderung an ${elName} überschrieben`;
+  }
+}
+
+// A2 — Konflikt dauerhaft an das Opfer melden (gedrosselt, defensiv) — mit Wer (actor) + Was (detail),
+// damit die Glocke einen klaren Hinweis zeigt statt nur „Konflikt erkannt".
+function notifyConflictThrottled(sessionId: string, payload: ConflictPayload): void {
+  const victimUserId = payload.victim?.userId;
   if (!victimUserId) return;
   const key = `${sessionId}:${victimUserId}`;
   const last = conflictNotifyAt.get(key) ?? 0;
   if (Date.now() - last < CONFLICT_NOTIFY_THROTTLE_MS) return;
   conflictNotifyAt.set(key, Date.now());
-  void notifyConflict(victimUserId, sessionId);
+  void notifyConflict(victimUserId, sessionId, null, { actor: payload.who?.userId ?? 'Jemand', detail: conflictDetail(payload) });
+}
+
+// Load/Publish (Restore, Publish) sind bewusste Komplett-Vorgänge → sie sollen die 45-Sek-Frische-
+// Konfliktlogik NICHT auslösen (das ist ausschließlich für Live-Edits). Während `fn` (der Modell-Write)
+// läuft, überspringt der Server-Modell-Observer die Konflikt-Erkennung und zieht nur die Diff-Basis nach.
+// So sind Laden/Publish und der Live-Edit-Konflikt sauber getrennt: Laden/Publish → nur die
+// Lade-/Publish-Meldung, nie ein Frische-Konflikt-Fenster dazu.
+const suppressModelChange = new Set<string>();
+export function suppressModelDuring(sessionId: string, fn: () => void): void {
+  suppressModelChange.add(sessionId);
+  try { fn(); } finally { suppressModelChange.delete(sessionId); }
+}
+
+// Gemeinsam-Laden (Restore bzw. Publish-replace): der Ziel-Stand ersetzt das Live-Modell in einem
+// Rutsch — das ist KEIN Frische-Konflikt wie beim Live-Edit, sondern eine bewusste Komplett-Ersetzung.
+// (1) Diff-Basis auf den Ziel-Stand seeden → der anschließende FE-Write feuert keinen Fehlalarm-Konflikt.
+// (2) Alle ANDEREN verbundenen Nutzer — auch die im Privatmodus! — über den bestehenden Notification-
+//     Kanal (Glocke) informieren, dass der gemeinsame Stand durch ein Laden von actorUserId geändert
+//     wurde. Wer gerade GEMEINSAM arbeitet, bekommt zusätzlich den Dialog (FE, via `history.restored`).
+export function seedAndNotifyLoad(sessionId: string, actorUserId: string, targetModel: PlainModel, detail: string): void {
+  seedModel(sessionId, targetModel);
+  // NUR Nutzer im PRIVAT-Modus benachrichtigen: wer GEMEINSAM arbeitet, hat die Änderung live erlebt
+  // UND bekommt den Dialog (FE) → für ihn wäre die Glocke redundant. Den Modus liest der Server aus der
+  // Awareness (`private`-Flag, vom FE gesetzt); `name` in der Awareness = User-ID. Die Notification trägt
+  // Wer (actor) + Was (detail), damit die Glocke einen klaren Hinweis zeigt (Restore vs. Publish/merge/replace).
+  const ydoc = yjsDocs.get(sessionId);
+  const aw = (ydoc as unknown as { awareness?: { getStates?: () => Map<number, { name?: string; private?: boolean }> } })?.awareness;
+  const states = aw?.getStates?.();
+  if (!states) return;
+  const notified = new Set<string>();
+  for (const [, state] of states) {
+    const uid = state?.name;
+    if (!uid || uid === actorUserId || state?.private !== true || notified.has(uid)) continue;
+    notified.add(uid);
+    void createNotification(uid, sessionId, 'load', null, { actor: actorUserId, detail })
+      .catch(() => { /* Notification darf den Vorgang nie stören */ });
+  }
 }
 
 // Autor-Auflösung für Schicht 2: Yjs-ClientID → echter Nutzer (aus der Awareness), sonst die ClientID als Fallback.
@@ -224,7 +276,7 @@ setPersistence({
         for (const ev of onTextChange(sessionId, event, ctx)) {
           broadcastToSession(sessionId, ev);
           void appendChangeLog(sessionId, ev); // Punkt 3: persistenter, nachlesbarer Feed
-          if (ev.type === 'semantic_conflict') notifyConflictThrottled(sessionId, ev.payload.victim?.userId); // A2
+          if (ev.type === 'semantic_conflict') notifyConflictThrottled(sessionId, ev.payload); // A2
         }
       } catch (err) {
         logger.error({ err, sessionId }, '[Awareness] text-observe Fehler (ignoriert)');
@@ -234,11 +286,17 @@ setPersistence({
     // (liefert how.before + edgeId verlässlich). Vollständig defensiv (stört Sync/Save nie).
     const handleModel = (origin: unknown): void => {
       try {
-        const ctx = { actorUserId: connUsers.get(origin) ?? null, isActive: (uid: string) => isUserActive(sessionId, uid) };
-        for (const ev of onModelChange(sessionId, ctx, modelOf(ydoc))) {
-          broadcastToSession(sessionId, ev);
-          void appendChangeLog(sessionId, ev);
-          if (ev.type === 'semantic_conflict') notifyConflictThrottled(sessionId, ev.payload.victim?.userId);
+        if (suppressModelChange.has(sessionId)) {
+          // Laufender Load/Publish → KEINE Frische-Konflikte; nur die Diff-Basis auf den neuen Stand
+          // ziehen, damit spätere Live-Edits wieder korrekt gegen den aktuellen Stand geprüft werden.
+          seedModel(sessionId, modelOf(ydoc));
+        } else {
+          const ctx = { actorUserId: connUsers.get(origin) ?? null, isActive: (uid: string) => isUserActive(sessionId, uid) };
+          for (const ev of onModelChange(sessionId, ctx, modelOf(ydoc))) {
+            broadcastToSession(sessionId, ev);
+            void appendChangeLog(sessionId, ev);
+            if (ev.type === 'semantic_conflict') notifyConflictThrottled(sessionId, ev.payload);
+          }
         }
       } catch (err) {
         logger.error({ err, sessionId }, '[Awareness] model-observe Fehler (ignoriert)');

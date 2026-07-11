@@ -4,7 +4,7 @@
 import { db } from '../../config/db';
 import { logger } from '../../config/logger';
 
-const NOTIF_COLS = 'id, user_id, session_id, type, ref_id, read_at, created_at';
+const NOTIF_COLS = 'id, user_id, session_id, type, ref_id, data, read_at, created_at';
 
 // Minimale Formen der übergebenen Objekte (kommen aus DB-Rows der jeweiligen Route).
 interface CommentLike { id: string; session_id: string; author_id: string; parent_id: string | null; content?: string; }
@@ -16,12 +16,13 @@ export async function createNotification(
   sessionId: string,
   type: string,
   refId: string | null = null,
+  data: Record<string, unknown> | null = null,
 ) {
   const { rows } = await db.query(
-    `INSERT INTO notifications (user_id, session_id, type, ref_id)
-     VALUES ($1, $2, $3, $4)
+    `INSERT INTO notifications (user_id, session_id, type, ref_id, data)
+     VALUES ($1, $2, $3, $4, $5::jsonb)
      RETURNING ${NOTIF_COLS}`,
-    [userId, sessionId, type, refId],
+    [userId, sessionId, type, refId, data ? JSON.stringify(data) : null],
   );
   return rows[0];
 }
@@ -119,19 +120,20 @@ export async function buildDigest(userId: string) {
 }
 
 // ── Event-Helfer (best-effort, werfen NIE) ───────────────────────────────────
-async function safeNotify(userId: string | null | undefined, sessionId: string, type: string, refId: string | null) {
+async function safeNotify(userId: string | null | undefined, sessionId: string, type: string, refId: string | null, data: Record<string, unknown> | null = null) {
   if (!userId) return;
   try {
-    await createNotification(userId, sessionId, type, refId);
+    await createNotification(userId, sessionId, type, refId, data);
   } catch (err) {
     logger.error({ err, userId, type }, '[Notifications] Erstellen fehlgeschlagen');
   }
 }
 
 // Schicht-2-Konflikt (A2) → das Opfer dauerhaft informieren (Notification-Center), damit ein
-// überschriebener/gelöschter Beitrag nicht nur als flüchtiger Live-Hinweis erscheint.
-export async function notifyConflict(victimUserId: string | null | undefined, sessionId: string, refId: string | null = null): Promise<void> {
-  await safeNotify(victimUserId, sessionId, 'conflict', refId);
+// überschriebener/gelöschter Beitrag nicht nur als flüchtiger Live-Hinweis erscheint. `data` trägt
+// Wer (actor) + Was (detail) für einen klaren Glocken-Text.
+export async function notifyConflict(victimUserId: string | null | undefined, sessionId: string, refId: string | null = null, data: Record<string, unknown> | null = null): Promise<void> {
+  await safeNotify(victimUserId, sessionId, 'conflict', refId, data);
 }
 
 // Neuer Wurzelkommentar → Session-Ersteller informieren (außer er ist selbst der Autor).

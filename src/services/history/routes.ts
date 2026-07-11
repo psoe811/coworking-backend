@@ -10,9 +10,9 @@ import { PlainModelJson } from '../../types/model';
 import { requireSessionMember, ensureModelEditor, checkSessionOwner, requireModelEditor } from '../../middleware/authorization';
 import { requireUuidParam } from '../../middleware/validateParams';
 import { docs as yjsDocs } from 'y-websocket/bin/utils';
-import { modelOf, seedModel, PlainModel } from '../collaboration/modelTracker';
+import { modelOf, PlainModel } from '../collaboration/modelTracker';
 import { broadcastToSession } from '../../utils/broadcast';
-import { setActiveVersion, suppressActiveVersionInvalidation } from '../websocket/controller';
+import { setActiveVersion, suppressActiveVersionInvalidation, seedAndNotifyLoad } from '../websocket/controller';
 
 export const historyRoutes = Router();
 
@@ -80,11 +80,14 @@ historyRoutes.post('/sessions/:id/history/:version/restore', requireModelEditor,
             await upsertAutoVersion(sessionId, 'system:pre-restore', content, 'session', modelOf(liveDoc), 'Stand vor Wiederherstellung');
         }
 
-        // Diff-Basis vorab auf den Zielstand setzen — BEVOR der Client ihn per Yjs-Write anwendet.
-        // Sonst wertet der Modell-Tracker den kompletten Restore (Live-Stand → Zielstand) als
-        // Lösch-/Anlege-Kaskade und feuert für jeden dabei "gelöschten" Knoten einen Fehlalarm-
-        // Konflikt, auch wenn gar keine echte gleichzeitige Bearbeitung vorliegt.
-        seedModel(sessionId, (target.model_json as PlainModel | null) ?? { nodes: [], edges: [] });
+        // Sprechendes Label des geladenen Stands (Name aus „Stand speichern", sonst Fallback) — für die
+        // Notification (Wer/Was) und den Dialog/Toast.
+        const versionLabel = target.name || (target.kind === 'auto' ? 'Auto-Stand' : `Version ${target.version_number}`);
+
+        // Gemeinsam-Laden: Diff-Basis auf den Zielstand seeden (kein Fehlalarm-Konflikt beim FE-Write)
+        // UND die PRIVAT arbeitenden anderen Nutzer über die Glocke informieren (mit Wer + Was). Wer
+        // gerade GEMEINSAM arbeitet, bekommt stattdessen den Dialog (FE, via `history.restored`).
+        seedAndNotifyLoad(sessionId, req.user!.id, (target.model_json as PlainModel | null) ?? { nodes: [], edges: [] }, `„${versionLabel}" in den gemeinsamen Stand geladen`);
 
         // Unterdrückungsfenster VOR setActiveVersion setzen: das FE schreibt das Zielmodell direkt
         // im Anschluss per eigenem ydoc.transact() ins geteilte Doc — das feuert sonst sofort die
@@ -94,7 +97,7 @@ historyRoutes.post('/sessions/:id/history/:version/restore', requireModelEditor,
         setActiveVersion(sessionId, target.id);
 
         // Allen mitteilen, dass zurückgesetzt wird (Transparenz: wer, auf welchen Stand).
-        broadcastToSession(sessionId, { type: 'history.restored', payload: { version: versionNumber, by: req.user!.id } });
+        broadcastToSession(sessionId, { type: 'history.restored', payload: { version: versionNumber, by: req.user!.id, name: versionLabel } });
 
         // Das FE (owner-Client) spielt content + model_json in das geteilte Doc ein.
         res.json(target);
