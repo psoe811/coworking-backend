@@ -383,7 +383,15 @@
     keymap, Y, WebsocketProvider, yCollab,
   } = window.PGVendor;
 
-  const USER_COLORS = ['#1e66f5', '#40a02b', '#fe640b', '#d20f39', '#8839ef', '#179299'];
+  const USER_COLORS = ['#1e66f5', '#40a02b', '#fe640b', '#d20f39', '#8839ef', '#179299', '#df8e1d', '#ea76cb'];
+  // Farbe STABIL aus dem Nutzernamen ableiten (nicht aus der zufälligen Yjs-clientID):
+  // gleiche Person = immer gleiche Farbe (ändert sich nicht bei Reconnect/Modus-Wechsel),
+  // und verschiedene Namen kollidieren dank größerer Palette selten.
+  function colorForUser(name) {
+    let h = 0;
+    for (let i = 0; i < name.length; i++) h = (Math.imul(h, 31) + name.charCodeAt(i)) >>> 0;
+    return USER_COLORS[h % USER_COLORS.length];
+  }
   const currentUser = new URLSearchParams(window.location.search).get('user') || 'dev-user';
   // M10/2-Kanäle-Branch: REST-Auth liest jetzt den Header X-Dev-User-Id statt ?user=.
   // apiFetch() haengt den Header automatisch an jeden /api-Request an, damit
@@ -836,7 +844,7 @@
     if (groupProvider) groupProvider.destroy();
     groupYdoc = new Y.Doc();
     const provider = groupProvider = new WebsocketProvider(`ws://${window.location.host}/sync/`, sessionId, groupYdoc, { params: { devUser: currentUser } });
-    const userColor = USER_COLORS[groupYdoc.clientID % USER_COLORS.length];
+    const userColor = colorForUser(currentUser);
     provider.awareness.setLocalState({ user: { id: currentUser, name: currentUser, color: userColor }, name: currentUser, color: userColor, colorLight: userColor + '33' });
     provider.awareness.on('change', () => {
       const states = provider.awareness.getStates();
