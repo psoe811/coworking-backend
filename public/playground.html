@@ -770,8 +770,15 @@
     document.getElementById('session-label').innerHTML = `Session: <strong>${short}</strong>`;
     loadSessionName(id).then(result => {
       if (result?.name) { document.getElementById('session-label').innerHTML = `Session: <strong>${result.name}</strong>`; addRecentSession(id, result.name, result.createdAt); }
-      // Rollen-Badge robust setzen — Fallback, falls das session.role-WS-Event nicht ankommt.
-      if (result?.role) applyRole(result.role, result.role === 'owner' || result.role === 'member');
+      // Rollen-Badge NUR anzeigen (Fallback, falls das session.role-WS-Event nicht ankommt).
+      // Bewusst KEIN applyRole() → das setzt can_edit/read-only + blendet Buttons aus;
+      // die Editier-Rechte kommen weiterhin ausschließlich vom session.role-WS-Event.
+      if (result?.role) {
+        const rb = document.getElementById('role-badge');
+        rb.style.display = 'inline-block';
+        rb.textContent = result.role;
+        rb.className = result.role === 'owner' ? 'owner' : result.role === 'member' ? 'member' : 'viewer';
+      }
     });
 
     setupCopyButton(id); setupShareButton(id); setupLeaveButton();
