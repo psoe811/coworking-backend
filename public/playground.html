@@ -456,6 +456,7 @@
 
   function switchEditorMode(mode) {
     currentMode = mode;
+    renderUserList(); // sofort umschalten: privat → nur eigener Name, gemeinsam → alle
     document.querySelectorAll('.editor-tab').forEach(t => t.classList.remove('active-group', 'active-draft'));
     document.querySelector(`.editor-tab[data-mode="${mode}"]`).classList.add(mode === 'group' ? 'active-group' : 'active-draft');
     document.getElementById('editor-panel').className = `mode-${mode}`;
@@ -837,6 +838,30 @@
     }
   });
 
+  // Teilnehmerliste rendern. Im privaten Editor NUR den eigenen Namen (der Entwurf ist
+  // privat, keine Mitbearbeiter); im gemeinsamen Editor alle aus der Yjs-Awareness.
+  function renderUserList() {
+    const el = document.getElementById('user-list');
+    el.innerHTML = '';
+    if (currentMode === 'draft') {
+      const b = document.createElement('span');
+      b.className = 'user-badge';
+      b.textContent = currentUser;
+      b.style.background = colorForUser(currentUser);
+      el.appendChild(b);
+      return;
+    }
+    const states = groupProvider?.awareness?.getStates?.() ?? new Map();
+    states.forEach((state) => {
+      if (!state.name) return;
+      const badge = document.createElement('span');
+      badge.className = 'user-badge';
+      badge.textContent = state.name;
+      badge.style.background = state.color || '#1e66f5';
+      el.appendChild(badge);
+    });
+  }
+
   // ── Gruppen-Editor ────────────────────────────────────────────────────────
   function mountGroupEditor() {
     // Alten Provider (WS + Awareness) sauber schließen — sonst bleibt bei jedem Wechsel
@@ -846,19 +871,7 @@
     const provider = groupProvider = new WebsocketProvider(`ws://${window.location.host}/sync/`, sessionId, groupYdoc, { params: { devUser: currentUser } });
     const userColor = colorForUser(currentUser);
     provider.awareness.setLocalState({ user: { id: currentUser, name: currentUser, color: userColor }, name: currentUser, color: userColor, colorLight: userColor + '33' });
-    provider.awareness.on('change', () => {
-      const states = provider.awareness.getStates();
-      const userListEl = document.getElementById('user-list');
-      userListEl.innerHTML = '';
-      states.forEach((state) => {
-        if (!state.name) return;
-        const badge = document.createElement('span');
-        badge.className = 'user-badge';
-        badge.textContent = state.name;
-        badge.style.background = state.color || '#1e66f5';
-        userListEl.appendChild(badge);
-      });
-    });
+    provider.awareness.on('change', renderUserList);
     // M10/2-Kanäle-Branch: /sync ist jetzt ein reiner Yjs-Binärkanal, JSON-Events (session.role,
     // comment.created, ...) laufen über den separaten /events-Kanal (siehe connectEventsChannel()).
     // Der frühere JSON-Filter-Workaround für den gemischten Kanal ist damit nicht mehr nötig.
