@@ -608,6 +608,36 @@ export function disconnectUserFromSession(sessionId: string, userId: string): vo
   }
 }
 
+// Rollenwechsel eines BEREITS VERBUNDENEN Mitglieds sofort wirksam machen, ohne den /events-Kanal zu
+// kappen — robuster als „beide Kanäle trennen und auf den (flakigen) Reconnect hoffen":
+//  1) Frische Rolle direkt über den OFFENEN /events-Socket pushen → das FE setzt canEdit/Canvas live,
+//     unabhängig davon, ob/wann der /sync-Provider neu verbindet.
+//  2) NUR den /sync-Socket schließen → er verbindet neu und löst dabei die serverseitige Schreib-Sperre
+//     (writable ↔ readonly) frisch auf. Ohne das bliebe ein degradierter Member auf seinem alten,
+//     noch beschreibbaren /sync-Socket und könnte weiter ins geteilte Modell schreiben (Sicherheit).
+export async function notifyRoleChange(sessionId: string, userId: string): Promise<void> {
+  const role = await getSessionRole(userId, sessionId);
+  const canEdit = (!process.env.AUTH_SERVICE_URL && !devEnforcesRoles()) || role === 'owner' || role === 'member';
+  const frame = JSON.stringify({
+    type: 'session.role',
+    payload: { role: role ?? 'owner', can_edit: canEdit, active_version_id: getActiveVersion(sessionId) },
+  });
+  // (1) Live-Push über den offenen /events-Socket des Nutzers (nicht schließen).
+  const evts = eventConnections.get(sessionId);
+  if (evts) {
+    for (const ws of evts) {
+      if (eventConnUsers.get(ws) === userId && ws.readyState === ws.OPEN) ws.send(frame);
+    }
+  }
+  // (2) Nur /sync trennen → Reconnect löst writable/readonly neu auf.
+  const conns = sessionConnections.get(sessionId);
+  if (conns) {
+    for (const ws of conns) {
+      if (connUsers.get(ws) === userId) ws.close(4001, 'role-changed');
+    }
+  }
+}
+
 // Auto-Sicherung des aktuellen geteilten Live-Stands (Text + Modell) in einen benannten Session-
 // Auto-Slot — für Restore/Veröffentlichen, damit beides immer rückholbar ist. Tut nichts, wenn
 // das Doc gerade nicht geladen ist (niemand verbunden → kein „aktueller" Stand zu schützen).

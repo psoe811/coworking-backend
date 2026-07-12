@@ -8,7 +8,7 @@ import { logger } from '../../config/logger';
 import { getReviewCommentsBatch } from '../comments/comments.repository';
 import { getFeedbackByReviewIds, getAssigneesByReviewIds } from '../reviews/review.service';
 import { checkSessionOwner, requireSessionMember, getSessionRole } from '../../middleware/authorization';
-import { disconnectUserFromSession } from '../websocket/controller';
+import { disconnectUserFromSession, notifyRoleChange } from '../websocket/controller';
 import { broadcastToSession } from '../../utils/broadcast';
 import { acknowledgeConflict } from '../collaboration/modelTracker';
 
@@ -297,7 +297,9 @@ sessionRoutes.post('/:id/members', async (req: Request, res: Response) => {
        ON CONFLICT (session_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
       [id, userId, assignedRole]
     );
-    disconnectUserFromSession(id, userId); // erzwingt Reconnect, damit die neue Rolle sofort greift
+    // Rolle live über den offenen /events-Socket pushen (FE reagiert sofort) + nur /sync neu verbinden
+    // lassen, damit die serverseitige Schreib-Sperre frisch greift. Robuster als „beide Kanäle kappen".
+    await notifyRoleChange(id, userId);
     res.status(204).send();
   } catch (err) {
     logger.error({ err, sessionId: id }, '[Sessions] Mitglied hinzufügen Fehler');
