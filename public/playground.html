@@ -15,10 +15,12 @@
     .user-badge { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; color: #eff1f5; }
     #session-info { font-size: 12px; color: #6c6f85; margin-left: auto; display: flex; align-items: center; gap: 8px; }
     #role-badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; font-weight: 600; display: none; }
-    #role-badge.owner  { background: #2d7a1f; color: #eff1f5; }
-    #role-badge.member { background: #1e66f5; color: #eff1f5; }
-    #role-badge.commentator { background: #fe640b; color: #eff1f5; }
-    #role-badge.viewer { background: #bcc0cc; color: #4c4f69; }
+    /* Rollen-Badges: GRAUSTUFEN (owner dunkel → spectator hell), bewusst disjunkt von den bunten
+       Personen-Farben (colorForUser), damit sich Rolle und Identität nicht überlagern. */
+    #role-badge.owner  { background: #4c4f69; color: #eff1f5; }
+    #role-badge.member { background: #7c7f93; color: #eff1f5; }
+    #role-badge.commentator { background: #acb0be; color: #11111b; }
+    #role-badge.viewer { background: #ccd0da; color: #4c4f69; }
     #btn-copy-id { font-size: 11px; padding: 2px 8px; border-radius: 4px; border: none; background: #ccd0da; color: #4c4f69; cursor: pointer; transition: background 0.2s, color 0.2s; }
     #btn-copy-id.copied { background: #2d7a1f; color: #eff1f5; }
     #btn-share { font-size: 11px; padding: 2px 8px; border-radius: 4px; border: none; background: #ccd0da; color: #4c4f69; cursor: pointer; }
@@ -389,14 +391,22 @@
     Decoration, ViewPlugin, RangeSetBuilder, Compartment, StateEffect,
   } = window.PGVendor;
 
-  const USER_COLORS = ['#1e66f5', '#40a02b', '#fe640b', '#d20f39', '#8839ef', '#179299', '#df8e1d', '#ea76cb'];
-  // Farbe STABIL aus dem Nutzernamen ableiten (nicht aus der zufälligen Yjs-clientID):
-  // gleiche Person = immer gleiche Farbe (ändert sich nicht bei Reconnect/Modus-Wechsel),
-  // und verschiedene Namen kollidieren dank größerer Palette selten.
+  // Farb-Schema wie in M11 (identisch): 9er-Palette + feste Zuordnung für die Seed-Nutzer — so hat
+  // dieselbe Person in M10 UND M11 dieselbe Farbe und jede Session ist in sich eindeutig:
+  //  - kleingeschriebene Namen (Rollen-Test-Session) → Farben 0–3
+  //  - großgeschriebene Namen (Team-Sessions)        → Farben 0–8
+  // Unbekannte Nutzer: Hash-Fallback (Groß über alle 9, Klein über die ersten 4).
+  const USER_COLORS = ['#e74c3c', '#3498db', '#2ecc71', '#f39c12', '#9b59b6', '#1abc9c', '#f1c40f', '#e84393', '#34495e'];
+  const USER_COLOR_INDEX = {
+    alice: 0, bob: 1, carol: 2, dave: 3,
+    Peis: 0, Alex: 1, Silas: 2, Egemen: 3, Michael: 4, Daniel: 5, Eric: 6, Kunz: 7, Siepermann: 8,
+  };
   function colorForUser(name) {
+    if (name in USER_COLOR_INDEX) return USER_COLORS[USER_COLOR_INDEX[name]];
     let h = 0;
-    for (let i = 0; i < name.length; i++) h = (Math.imul(h, 31) + name.charCodeAt(i)) >>> 0;
-    return USER_COLORS[h % USER_COLORS.length];
+    for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
+    const upper = name[0] >= 'A' && name[0] <= 'Z';
+    return USER_COLORS[upper ? h % USER_COLORS.length : h % 4];
   }
   // Sehr helle Variante (für den Text-Hintergrund beim Autor-Coloring): ~75 % mit Weiß gemischt.
   function colorLight(hex) {
