@@ -76,15 +76,26 @@ taskRoutes.patch('/tasks/:taskId', requireUuidParam('taskId'), async (req: Reque
     }
     const { title, description, assignee_user_id, status } = req.body;
 
-    // Rechte: owner/member dürfen alles. Der Zugewiesene (assignee) darf NUR den Status ändern —
-    // er soll seine Aufgabe voranbringen können, ohne Modell-Editierrechte zu brauchen.
+    // Rechte (fein getrennt):
+    //  - STATUS ändern darf NUR der Zugewiesene — die Aufgabe „gehört" ihm; der Aufgabensteller/andere
+    //    owner/member sollen ihm nicht den Fortschritt umstellen. Ist NIEMAND zugewiesen, dürfen
+    //    ersatzweise owner/member (sonst bliebe der Status einer freien Aufgabe hängen).
+    //  - Titel/Beschreibung/Neu-Zuweisung: nur owner/member (Aufgaben-Verwaltung).
     const role = await getSessionRole(req.user!.id, existing.session_id);
+    const isEditor = canEditModel(role); // owner/member
     const isAssignee = existing.assignee_user_id != null && existing.assignee_user_id === req.user!.id;
-    const onlyStatusChange = status !== undefined
-      && title === undefined && description === undefined && assignee_user_id === undefined;
-    if (!canEditModel(role) && !(isAssignee && onlyStatusChange)) {
-      sendError(res, 403, 'Keine Berechtigung: owner/member dürfen alles ändern, der Zugewiesene nur den Status');
+
+    const changesMeta = title !== undefined || description !== undefined || assignee_user_id !== undefined;
+    if (changesMeta && !isEditor) {
+      sendError(res, 403, 'Nur owner/member dürfen Titel, Beschreibung oder Zuweisung ändern');
       return;
+    }
+    if (status !== undefined) {
+      const mayChangeStatus = isAssignee || (existing.assignee_user_id == null && isEditor);
+      if (!mayChangeStatus) {
+        sendError(res, 403, 'Den Status darf nur der Zugewiesene ändern');
+        return;
+      }
     }
 
     if (title !== undefined && (typeof title !== 'string' || title.trim().length === 0)) {
