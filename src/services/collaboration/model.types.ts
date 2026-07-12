@@ -15,7 +15,7 @@ import * as Y from 'yjs';
 // ── Eine Quelle der Wahrheit: wo im Y.Doc liegt was ───────────────────────────
 export const MODEL = {
   elements: 'elements', // Y.Map<nodeId, Y.Map<field,value>> — Knoten/Entitäten
-  edges: 'edges',       // Y.Array<Y.Map<field,value>>        — Verbindungen
+  edges: 'edges',       // Y.Map<edgeId, Y.Map<field,value>>  — Verbindungen (ID-adressiert, feldgenaues Merge)
 } as const;
 
 // ── Der Vertrag: Form eines Knotens / einer Kante ─────────────────────────────
@@ -44,8 +44,8 @@ export interface ModelEdge {
 export function elements(doc: Y.Doc): Y.Map<Y.Map<unknown>> {
   return doc.getMap(MODEL.elements) as Y.Map<Y.Map<unknown>>;
 }
-export function edges(doc: Y.Doc): Y.Array<Y.Map<unknown>> {
-  return doc.getArray(MODEL.edges) as Y.Array<Y.Map<unknown>>;
+export function edges(doc: Y.Doc): Y.Map<Y.Map<unknown>> {
+  return doc.getMap(MODEL.edges) as Y.Map<Y.Map<unknown>>;
 }
 
 // ── Helfer (feld-generisch → bei neuen Feldern NICHT anzupassen) ──────────────
@@ -70,12 +70,19 @@ export function removeNode(doc: Y.Doc, id: string): void {
   elements(doc).delete(id);
 }
 
+// Kante anlegen/aktualisieren: ID-adressiert (Y.Map<edgeId, …>) — wie upsertNode. Dadurch mergt Yjs
+// Kanten feldgenau und idempotent (keine Duplikate bei Gleichzeitigkeit; früher Y.Array + push).
 export function addEdge(doc: Y.Doc, edge: ModelEdge): void {
   doc.transact(() => {
-    const ye = new Y.Map<unknown>();
+    const map = edges(doc);
+    let ye = map.get(edge.id);
+    if (!ye) { ye = new Y.Map<unknown>(); map.set(edge.id, ye); }
     for (const [k, v] of Object.entries(edge)) ye.set(k, v);
-    edges(doc).push([ye]);
   });
+}
+
+export function removeEdge(doc: Y.Doc, id: string): void {
+  doc.transact(() => { edges(doc).delete(id); });
 }
 
 // Plain-JSON-Sicht des ganzen Modells (für Export/Debug/FE-Initialrender).

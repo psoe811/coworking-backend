@@ -313,7 +313,7 @@ setPersistence({
     // Basis-Stand setzen, damit bereits geladene Knoten/Kanten nicht als „neu" gemeldet werden.
     seedModel(sessionId, modelOf(ydoc));
     modelElements(ydoc).observeDeep((_events, txn) => handleModel(txn.origin));
-    modelEdges(ydoc).observe((_event, txn) => handleModel(txn.origin));
+    modelEdges(ydoc).observeDeep((_events, txn) => handleModel(txn.origin));
 
     const awareness = (ydoc as unknown as { awareness?: { on?: (e: string, cb: () => void) => void; getStates?: () => Map<number, unknown> } }).awareness;
     if (awareness?.on && awareness.getStates) {

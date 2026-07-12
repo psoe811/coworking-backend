@@ -178,12 +178,12 @@ draftRoutes.post('/sessions/:id/draft/publish', requireSessionMember, async (req
     // Frische-Konfliktlogik → replace/merge lösen NIE ein Konflikt-Fenster aus, nur die Publish-Meldung.
     suppressModelDuring(sessionId, () => liveDoc.transact(() => {
       const elMap = elements(liveDoc);
-      const edgeArr = edges(liveDoc);
+      const edgeMap = edges(liveDoc);
 
       // replace: geteilten Stand vollständig leeren, bevor der Entwurf reingeschrieben wird.
       if (mode === 'replace') {
         Array.from(elMap.keys()).forEach((id) => elMap.delete(id));
-        if (edgeArr.length > 0) edgeArr.delete(0, edgeArr.length);
+        Array.from(edgeMap.keys()).forEach((id) => edgeMap.delete(id));
       }
 
       // Pro Knoten-ID upserten. Löschungen aus dem privaten Entwurf werden bewusst NICHT
@@ -196,19 +196,13 @@ draftRoutes.post('/sessions/:id/draft/publish', requireSessionMember, async (req
         for (const [k, v] of Object.entries(node)) yn.set(k, v);
       }
 
-      // Kanten: per ID im Array suchen und aktualisieren, sonst neu anhängen.
+      // Kanten: per ID upserten (ID-adressierte Y.Map<edgeId> — feldgenaues, duplikatfreies Merge).
       for (const edge of edgesToWrite) {
         if (edge?.id == null) continue;
         const id = String(edge.id);
-        const arr = edgeArr.toArray();
-        const existing = arr.find((ye) => String(ye.get('id')) === id);
-        if (existing) {
-          for (const [k, v] of Object.entries(edge)) existing.set(k, v);
-        } else {
-          const ye = new Y.Map<unknown>();
-          for (const [k, v] of Object.entries(edge)) ye.set(k, v);
-          edgeArr.push([ye]);
-        }
+        let ye = edgeMap.get(id);
+        if (!ye) { ye = new Y.Map<unknown>(); edgeMap.set(id, ye); }
+        for (const [k, v] of Object.entries(edge)) ye.set(k, v);
       }
     }));
 

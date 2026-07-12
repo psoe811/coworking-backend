@@ -125,7 +125,7 @@ describe('End-to-End mit echtem Y.Doc (GC aktiv)', () => {
     const a = onModelChange('sy', { actorUserId: 'alice' }, modelOf(doc), T0);
     expect(a.find(e => e.type === 'change_awareness')?.payload.what).toBe('edge.created');
 
-    modelEdges(doc).delete(0, 1);
+    modelEdges(doc).delete('e1');
     const b = onModelChange('sy', { actorUserId: 'bob' }, modelOf(doc), T0 + 1000);
     const conflict = b.find(e => e.type === 'semantic_conflict');
     expect(conflict?.payload.where.edgeId).toBe('e1');
