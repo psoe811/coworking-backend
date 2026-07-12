@@ -1,12 +1,13 @@
 import { db } from '../../config/db';
 import { PlainModelJson } from '../../types/model';
+import { settings } from '../../config/settings';
 
 export type HistoryScope = 'session' | 'personal';
 export type HistoryKind = 'manual' | 'auto';
 
-// Eimer-Limits (nur MANUELLE Stände zählen; Auto-Slots sind ausgenommen).
-export const SESSION_MANUAL_LIMIT = 10;  // geteilter Verlauf
-export const PERSONAL_MANUAL_LIMIT = 5;  // persönlicher Verlauf je Nutzer (+ 1 Auto-Slot = 6 gesamt)
+// Eimer-Limits (nur MANUELLE Stände zählen; Auto-Slots sind ausgenommen) — Defaults 10 / 5.
+export const SESSION_MANUAL_LIMIT = settings.history.sessionLimit;   // geteilter Verlauf
+export const PERSONAL_MANUAL_LIMIT = settings.history.personalLimit; // persönlicher Verlauf je Nutzer (+ 1 Auto-Slot)
 
 // REST-Antwortform: snake_case (einheitlich mit comments/reviews/sessions/participants).
 type Version = {

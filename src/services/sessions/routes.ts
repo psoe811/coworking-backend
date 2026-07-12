@@ -11,8 +11,9 @@ import { checkSessionOwner, requireSessionMember, getSessionRole } from '../../m
 import { disconnectUserFromSession, notifyRoleChange } from '../websocket/controller';
 import { broadcastToSession } from '../../utils/broadcast';
 import { acknowledgeConflict } from '../collaboration/modelTracker';
+import { settings } from '../../config/settings';
 
-const INVITE_TTL_SECONDS = Number(process.env.INVITE_TTL_SECONDS ?? 7 * 24 * 3600); // 7 Tage
+const INVITE_TTL_SECONDS = settings.invite.ttlSeconds; // Default 7 Tage
 
 export const sessionRoutes = Router();
 

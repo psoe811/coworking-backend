@@ -9,6 +9,7 @@ import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
 import pinoHttp from 'pino-http';
 import { logger } from './config/logger';
+import { settings } from './config/settings';
 
 import { sessionRoutes } from './services/sessions/routes';
 import { historyRoutes } from './services/history/routes';
@@ -64,7 +65,7 @@ if (process.env.NODE_ENV === 'production' && !process.env.AUTH_SERVICE_URL) {
 
 // Parst den Request-Body als JSON — ohne das ist req.body immer undefined.
 // Limit: 1MB — ausreichend für alle normalen Aktionen, verhindert übermäßig große Requests.
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: settings.http.bodyLimit }));
 
 // Loggt jede HTTP-Anfrage strukturiert (JSON in Prod, lesbar in Dev).
 app.use(pinoHttp({ logger }));
@@ -81,8 +82,8 @@ app.use(healthRoutes);
 // Begrenzt REST-API-Anfragen auf 200 pro 15 Minuten pro IP.
 // WebSocket-Traffic (Tippen, Sync) zählt nicht — nur explizite HTTP-Calls.
 const apiLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: process.env.NODE_ENV === 'development' ? 2000 : 200,
+  windowMs: settings.http.rateLimitWindowMs,
+  max: settings.http.rateLimitMax,
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: { message: 'Zu viele Anfragen — bitte in 15 Minuten erneut versuchen.', status: 429 } },
