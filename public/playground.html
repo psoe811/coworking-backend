@@ -1186,13 +1186,17 @@
 
     async function fetchVersionContent() {
       if (versionContent !== null) return versionContent;
-      if (versionNumber == null) { console.debug('[review] kein Abruf möglich, keine Versionsnummer für:', review); return null; }
-      const res = await apiFetch(`/api/sessions/${sessionId}/history/${versionNumber}`);
-      if (!res.ok) { console.debug('[review] Abruf fehlgeschlagen', res.status, 'für Version', versionNumber); return null; }
-      const v = await res.json();
+      // Reviewten Stand über die Review-Route holen — NICHT über /sessions/:id/history/:version:
+      // die Route gibt es nicht (→ 404), und die reviewte Version ist oft ein PRIVATER Entwurf,
+      // den erst das Review für die Reviewer freigibt. GET /reviews/:id liefert die eingefrorene
+      // Version inkl. content mit (identisch zu M11s Vorgehen, korrekte review-scoped Zugriffslogik).
+      const res = await apiFetch(`/api/reviews/${review.id}`);
+      if (!res.ok) { console.debug('[review] Abruf fehlgeschlagen', res.status, 'für Review', review.id); return null; }
+      const full = await res.json();
+      const v = full.version;
+      if (!v) { console.debug('[review] Review ohne Version:', review.id); return null; }
       versionContent = v.content || '';
-      // Der einzelne Versions-Abruf liefert offenbar den Namen mit, den die Review-Liste
-      // selbst nicht enthält — Titel nachträglich aktualisieren, sobald bekannt.
+      // Die Review-Liste liefert keinen Namen mit — Titel nachträglich aktualisieren, sobald bekannt.
       if (v.name) {
         const titleEl = card.querySelector('.review-title');
         if (titleEl) titleEl.textContent = titleEl.textContent.replace(/^Stand #\S+/, v.name);
