@@ -16,6 +16,9 @@ docker-compose.override.yml
 # Claude Code interne Konfiguration und Worktrees — nicht für das Team relevant
 .claude/
 
+# JetBrains IDE-Konfiguration (.idea) — nur lokal, nicht fürs Team relevant
+.idea/
+
 # macOS Systemdateien
 .DS_Store
 
