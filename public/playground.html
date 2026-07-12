@@ -891,12 +891,16 @@
       return;
     }
     const states = groupProvider?.awareness?.getStates?.() ?? new Map();
+    // Nach NAME deduplizieren: bei Reconnect / Modus-Wechsel / mehreren Tabs kann derselbe Nutzer
+    // kurzzeitig mit mehreren Yjs-clientIDs in der Awareness stehen → sonst erscheint er doppelt.
+    const seen = new Set();
     states.forEach((state) => {
-      if (!state.name) return;
+      if (!state.name || seen.has(state.name)) return;
+      seen.add(state.name);
       const badge = document.createElement('span');
       badge.className = 'user-badge';
       badge.textContent = state.name;
-      badge.style.background = state.color || '#1e66f5';
+      badge.style.background = state.color || colorForUser(state.name);
       el.appendChild(badge);
     });
   }
