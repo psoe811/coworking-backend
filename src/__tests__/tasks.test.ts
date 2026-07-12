@@ -91,3 +91,46 @@ describe('H7 — Session-Aufgaben', () => {
     );
   });
 });
+
+// Reihenfolge der db.query-Mocks im PATCH: getTask → getSessionRole (nur im Enforce-Modus) → updateTask.
+describe('H7 — PATCH-Rechte: Assignee darf NUR den Status ändern (Enforce-Modus)', () => {
+  beforeEach(() => { process.env.DEV_ENFORCE_ROLES = 'true'; }); // Dev-owner-Kurzschluss aus → echte Rolle zählt
+  afterEach(() => { delete process.env.DEV_ENFORCE_ROLES; });
+
+  const ASSIGNED = { ...FAKE_TASK, assignee_user_id: 'dev-user' }; // dev-user = der aufrufende Nutzer
+
+  it('Assignee (commentator) setzt Status → 200', async () => {
+    (db.query as jest.Mock)
+      .mockResolvedValueOnce({ rows: [ASSIGNED] })                          // getTask
+      .mockResolvedValueOnce({ rows: [{ role: 'commentator' }] })           // getSessionRole → kein Editor
+      .mockResolvedValueOnce({ rows: [{ ...ASSIGNED, status: 'done' }] });  // updateTask
+    const res = await request(app).patch(`/api/tasks/${TID}`).send({ status: 'done' });
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('done');
+  });
+
+  it('Assignee ändert Titel → 403 (nur Status erlaubt)', async () => {
+    (db.query as jest.Mock)
+      .mockResolvedValueOnce({ rows: [ASSIGNED] })                 // getTask
+      .mockResolvedValueOnce({ rows: [{ role: 'commentator' }] }); // getSessionRole
+    const res = await request(app).patch(`/api/tasks/${TID}`).send({ title: 'gekapert' });
+    expect(res.status).toBe(403);
+  });
+
+  it('Nicht-Assignee ohne Editier-Recht setzt Status → 403', async () => {
+    (db.query as jest.Mock)
+      .mockResolvedValueOnce({ rows: [{ ...FAKE_TASK, assignee_user_id: 'jemand-anders' }] }) // getTask
+      .mockResolvedValueOnce({ rows: [{ role: 'commentator' }] });                            // getSessionRole
+    const res = await request(app).patch(`/api/tasks/${TID}`).send({ status: 'done' });
+    expect(res.status).toBe(403);
+  });
+
+  it('member darf trotzdem alles (Titel ändern) → 200', async () => {
+    (db.query as jest.Mock)
+      .mockResolvedValueOnce({ rows: [FAKE_TASK] })                        // getTask
+      .mockResolvedValueOnce({ rows: [{ role: 'member' }] })               // getSessionRole → Editor
+      .mockResolvedValueOnce({ rows: [{ ...FAKE_TASK, title: 'neu' }] });  // updateTask
+    const res = await request(app).patch(`/api/tasks/${TID}`).send({ title: 'neu' });
+    expect(res.status).toBe(200);
+  });
+});

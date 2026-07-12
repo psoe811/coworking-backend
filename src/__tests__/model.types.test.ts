@@ -1,7 +1,7 @@
 // D1-Vertrag — zeigt den Nutzen strukturierter Y-Typen (gegenüber reinem Text):
 // konfliktfreie, feingranulare Nebenläufigkeit + strukturierte Abfrage + einfache Erweiterbarkeit.
 import * as Y from 'yjs';
-import { upsertNode, addEdge, toPlainModel, ModelNode } from '../services/collaboration/model.types';
+import { upsertNode, addEdge, removeEdge, toPlainModel, ModelNode } from '../services/collaboration/model.types';
 
 describe('D1 — Modell-Vertrag (strukturierte Y-Typen)', () => {
   it('zwei Nutzer ändern gleichzeitig verschiedene Knoten/Felder → konfliktfrei zusammengeführt', () => {
@@ -32,6 +32,46 @@ describe('D1 — Modell-Vertrag (strukturierte Y-Typen)', () => {
     const m = toPlainModel(d);
     expect(m.nodes).toHaveLength(2);
     expect(m.edges[0]).toMatchObject({ from: 't1', to: 't2', label: 'fk' });
+  });
+
+  // Part A — Kanten liegen als ID-adressierte Y.Map<edgeId> (statt Y.Array + „alles löschen/neu pushen").
+  it('gleichzeitige Kanten-Änderungen mergen OHNE Duplikate', () => {
+    const base = new Y.Doc();
+    addEdge(base, { id: 'e1', from: 'n1', to: 'n2', label: 'x' });
+    const a = new Y.Doc();
+    const b = new Y.Doc();
+    Y.applyUpdate(a, Y.encodeStateAsUpdate(base));
+    Y.applyUpdate(b, Y.encodeStateAsUpdate(base));
+
+    addEdge(a, { id: 'e1', from: 'n1', to: 'n2', label: 'A-NEU' }); // A benennt e1 um
+    addEdge(b, { id: 'e2', from: 'n2', to: 'n3', label: 'y' });     // B fügt e2 hinzu
+
+    Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
+    Y.applyUpdate(a, Y.encodeStateAsUpdate(b));
+
+    const ma = toPlainModel(a);
+    expect(ma).toEqual(toPlainModel(b));                              // konvergiert
+    expect(ma.edges.map((e) => e.id).sort()).toEqual(['e1', 'e2']);  // e1 GENAU EINMAL (kein Duplikat)
+    expect(ma.edges.find((e) => e.id === 'e1')!.label).toBe('A-NEU');
+  });
+
+  it('kausal: gelöschte Kante zurückholen bleibt bestehen (Merge-Rückführung, „Beide behalten")', () => {
+    const base = new Y.Doc();
+    addEdge(base, { id: 'e1', from: 'n1', to: 'n2', label: 'orig' });
+    const a = new Y.Doc();
+    const b = new Y.Doc();
+    Y.applyUpdate(a, Y.encodeStateAsUpdate(base));
+    Y.applyUpdate(b, Y.encodeStateAsUpdate(base));
+
+    removeEdge(a, 'e1');                                   // A löscht
+    Y.applyUpdate(b, Y.encodeStateAsUpdate(a));            // B sieht die Löschung …
+    addEdge(b, { id: 'e1', from: 'n1', to: 'n2', label: 'orig' }); // … und holt e1 KAUSAL danach zurück
+    Y.applyUpdate(a, Y.encodeStateAsUpdate(b));
+    Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
+
+    const ma = toPlainModel(a);
+    expect(ma).toEqual(toPlainModel(b));
+    expect(ma.edges.map((e) => e.id)).toEqual(['e1']);    // genau einmal — Rückführung gewinnt, kein Duplikat
   });
 
   it('neues Feld = nur das Interface erweitern (Helfer bleiben unverändert)', () => {

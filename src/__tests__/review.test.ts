@@ -15,12 +15,13 @@ jest.mock('../services/reviews/review.service', () => ({
   isAssignee:    jest.fn(),
   addFeedback:   jest.fn(),
   closeReview:   jest.fn(),
+  deleteReview:  jest.fn(),
 }));
 
 import { app } from '../app';
 import { db } from '../config/db';
 import { broadcastToSession } from '../utils/broadcast';
-import { createReview, getReview, getReviewMeta, isAssignee, addFeedback, closeReview } from '../services/reviews/review.service';
+import { createReview, getReview, getReviewMeta, isAssignee, addFeedback, closeReview, deleteReview } from '../services/reviews/review.service';
 
 const SID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 const VID = '11111111-2222-3333-4444-555555555555';
@@ -36,7 +37,7 @@ const AGG = {
 beforeEach(() => {
   // mockReset (nicht nur clear) — leert auch die mockResolvedValueOnce-Queues, damit
   // nicht-konsumierte Werte (z. B. bei 400-Pfaden vor dem Service-Aufruf) nicht überlaufen.
-  [createReview, getReview, getReviewMeta, isAssignee, addFeedback, closeReview, db.query, broadcastToSession]
+  [createReview, getReview, getReviewMeta, isAssignee, addFeedback, closeReview, deleteReview, db.query, broadcastToSession]
     .forEach((f) => (f as jest.Mock).mockReset());
 });
 
@@ -142,5 +143,55 @@ describe('GET /api/reviews/:id', () => {
     (getReviewMeta as jest.Mock).mockResolvedValueOnce(null);
     const res = await request(app).get(`/api/reviews/${RID}`);
     expect(res.status).toBe(404);
+  });
+});
+
+describe('DELETE /api/reviews/:id — Anfrage löschen (versehentlich)', () => {
+  const meta = (over: Record<string, unknown> = {}) =>
+    ({ id: RID, session_id: SID, requester_id: 'dev-user', status: 'offen', ...over });
+
+  it('404 wenn Review nicht existiert', async () => {
+    (getReviewMeta as jest.Mock).mockResolvedValueOnce(null);
+    const res = await request(app).delete(`/api/reviews/${RID}`);
+    expect(res.status).toBe(404);
+    expect(deleteReview).not.toHaveBeenCalled();
+  });
+
+  it('Dev-Modus (jeder owner) → 204 + Broadcast review.deleted', async () => {
+    (getReviewMeta as jest.Mock).mockResolvedValueOnce(meta({ requester_id: 'wer-anders', status: 'in_review' }));
+    (deleteReview as jest.Mock).mockResolvedValueOnce(true);
+    const res = await request(app).delete(`/api/reviews/${RID}`);
+    expect(res.status).toBe(204);
+    expect(deleteReview).toHaveBeenCalledWith(RID);
+    expect(broadcastToSession).toHaveBeenCalledWith(SID, expect.objectContaining({ type: 'review.deleted' }));
+  });
+
+  describe('Enforce-Modus (echte Rollen)', () => {
+    beforeEach(() => { process.env.DEV_ENFORCE_ROLES = 'true'; });
+    afterEach(() => { delete process.env.DEV_ENFORCE_ROLES; });
+
+    it('Anfrager löscht solange offen → 204', async () => {
+      (getReviewMeta as jest.Mock).mockResolvedValueOnce(meta({ status: 'offen' }));
+      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [{ role: 'member' }] }); // getSessionRole → nicht owner
+      (deleteReview as jest.Mock).mockResolvedValueOnce(true);
+      const res = await request(app).delete(`/api/reviews/${RID}`);
+      expect(res.status).toBe(204);
+    });
+
+    it('Anfrager, aber schon in_review → 403', async () => {
+      (getReviewMeta as jest.Mock).mockResolvedValueOnce(meta({ status: 'in_review' }));
+      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [{ role: 'member' }] });
+      const res = await request(app).delete(`/api/reviews/${RID}`);
+      expect(res.status).toBe(403);
+      expect(deleteReview).not.toHaveBeenCalled();
+    });
+
+    it('Fremder (nicht Anfrager/Owner) → 403', async () => {
+      (getReviewMeta as jest.Mock).mockResolvedValueOnce(meta({ requester_id: 'jemand-anders', status: 'offen' }));
+      (db.query as jest.Mock).mockResolvedValueOnce({ rows: [{ role: 'member' }] });
+      const res = await request(app).delete(`/api/reviews/${RID}`);
+      expect(res.status).toBe(403);
+      expect(deleteReview).not.toHaveBeenCalled();
+    });
   });
 });
