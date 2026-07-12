@@ -6,11 +6,13 @@ import { requireUuidParam } from '../../middleware/validateParams';
 import {
   requireModelEditor,
   requireSessionMember,
-  ensureModelEditor,
+  getSessionRole,
+  canEditModel,
   checkSessionOwner,
 } from '../../middleware/authorization';
 import { broadcastToSession } from '../../utils/broadcast';
 import { createTask, getTasks, getTask, updateTask, deleteTask, TaskStatus } from './tasks.service';
+import { notifyTaskAssigned } from '../notifications/notification.service';
 
 export const taskRoutes = Router();
 
@@ -41,6 +43,8 @@ taskRoutes.post('/sessions/:id/tasks', requireModelEditor, async (req: Request, 
       assigneeUserId: assignee_user_id ?? null,
     });
     broadcastToSession(id, { type: 'task.created', payload: task });
+    // Zugewiesenen benachrichtigen (best-effort; nicht an sich selbst).
+    void notifyTaskAssigned(task.assignee_user_id, id, task.id, req.user!.id, task.title);
     res.status(201).json(task);
   } catch (err) {
     // FK-Violation (23503): Session existiert nicht
@@ -70,9 +74,19 @@ taskRoutes.patch('/tasks/:taskId', requireUuidParam('taskId'), async (req: Reque
       sendError(res, 404, 'Aufgabe nicht gefunden');
       return;
     }
-    if (!(await ensureModelEditor(req.user!.id, existing.session_id, res))) return;
-
     const { title, description, assignee_user_id, status } = req.body;
+
+    // Rechte: owner/member dürfen alles. Der Zugewiesene (assignee) darf NUR den Status ändern —
+    // er soll seine Aufgabe voranbringen können, ohne Modell-Editierrechte zu brauchen.
+    const role = await getSessionRole(req.user!.id, existing.session_id);
+    const isAssignee = existing.assignee_user_id != null && existing.assignee_user_id === req.user!.id;
+    const onlyStatusChange = status !== undefined
+      && title === undefined && description === undefined && assignee_user_id === undefined;
+    if (!canEditModel(role) && !(isAssignee && onlyStatusChange)) {
+      sendError(res, 403, 'Keine Berechtigung: owner/member dürfen alles ändern, der Zugewiesene nur den Status');
+      return;
+    }
+
     if (title !== undefined && (typeof title !== 'string' || title.trim().length === 0)) {
       sendError(res, 400, 'title darf nicht leer sein');
       return;
@@ -97,6 +111,10 @@ taskRoutes.patch('/tasks/:taskId', requireUuidParam('taskId'), async (req: Reque
       status,
     });
     broadcastToSession(existing.session_id, { type: 'task.updated', payload: updated });
+    // Nur bei NEUER Zuweisung benachrichtigen (nicht bei jeder Status-/Titel-Änderung).
+    if (updated && assignee_user_id !== undefined && updated.assignee_user_id && updated.assignee_user_id !== existing.assignee_user_id) {
+      void notifyTaskAssigned(updated.assignee_user_id, existing.session_id, taskId, req.user!.id, updated.title);
+    }
     res.json(updated);
   } catch (err) {
     next(err);

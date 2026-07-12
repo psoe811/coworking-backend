@@ -248,14 +248,11 @@ sessionRoutes.post('/:id/conflicts/ack', requireSessionMember, async (req: Reque
   res.status(204).send();
 });
 
-// GET /sessions/:id/members — Mitgliederliste (nur Owner, für die Rollen-Verwaltungs-UI).
-sessionRoutes.get('/:id/members', async (req: Request, res: Response) => {
+// GET /sessions/:id/members — Mitgliederliste. Für ALLE Mitglieder lesbar (Owner-Rollen-UI + der
+// Assignee-Picker der Aufgaben brauchen die Liste). Mutationen (Rolle ändern/entfernen) bleiben owner-only.
+sessionRoutes.get('/:id/members', requireSessionMember, async (req: Request, res: Response) => {
   const { id } = req.params;
   try {
-    if (!await checkSessionOwner(req.user!.id, id)) {
-      sendError(res, 403, 'Nur der Owner darf die Mitgliederliste sehen');
-      return;
-    }
     const { rows } = await db.query(
       `SELECT user_id, role, added_at FROM session_members WHERE session_id = $1 ORDER BY added_at ASC`,
       [id]

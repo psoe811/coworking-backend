@@ -136,6 +136,22 @@ export async function notifyConflict(victimUserId: string | null | undefined, se
   await safeNotify(victimUserId, sessionId, 'conflict', refId, data);
 }
 
+// Aufgabe zugewiesen (H7) → den Zugewiesenen dauerhaft informieren (Glocke), außer er weist sich selbst zu.
+// data.actor + data.detail ergeben im Frontend den Text „<actor> hat dir die Aufgabe ‚…' zugewiesen".
+export async function notifyTaskAssigned(
+  assigneeUserId: string | null | undefined,
+  sessionId: string,
+  taskId: string,
+  actorUserId: string,
+  title: string,
+): Promise<void> {
+  if (!assigneeUserId || assigneeUserId === actorUserId) return;
+  await safeNotify(assigneeUserId, sessionId, 'task_assigned', taskId, {
+    actor: actorUserId,
+    detail: `dir die Aufgabe „${title}" zugewiesen`,
+  });
+}
+
 // Neuer Wurzelkommentar → Session-Ersteller informieren (außer er ist selbst der Autor).
 export async function notifyNewComment(comment: CommentLike): Promise<void> {
   try {
