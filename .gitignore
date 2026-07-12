@@ -22,8 +22,6 @@ docker-compose.override.yml
 # macOS Systemdateien
 .DS_Store
 
-# MaxGraphTest (M11-Frontend) ist jetzt REGULÄR im Repo — kommt mit git pull, keine Flat-Copies mehr.
-# node_modules/dist/coverage werden durch die globalen Regeln oben + MaxGraphTest/web/.gitignore
-# ausgeschlossen. (Früher: verwaister Gitlink + Ignore → Ordner kam nicht per git an.)
-# Die maxGraph-Upstream-Beispiele (examples/) sind für M11 nicht nötig → bleiben lokal.
-MaxGraphTest/examples/
+# M16-Test-Hilfsrepo (Gitlink ohne .gitmodules) — dient nur lokal dem Testen von M16,
+# bleibt auf dem lokalen Branch des Kollegen, nicht im geteilten Stand.
+MaxGraphTest/
