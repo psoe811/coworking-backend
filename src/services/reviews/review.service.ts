@@ -132,6 +132,14 @@ export async function closeReview(reviewId: string) {
     return (rowCount ?? 0) > 0 ? getReview(reviewId) : null;
 }
 
+// Review-Anfrage ganz löschen (z.B. versehentlich gesendet). review_assignees + review_feedback
+// gehen per ON DELETE CASCADE mit; an das Review gehängte Kommentare werden zu allgemeinen
+// Kommentaren (comments.review_id ist ON DELETE SET NULL).
+export async function deleteReview(reviewId: string): Promise<boolean> {
+    const { rowCount } = await db.query('DELETE FROM reviews WHERE id = $1', [reviewId]);
+    return (rowCount ?? 0) > 0;
+}
+
 // Aggregiert: Review + eingefrorene Version (Text+Modell) + Empfänger + Feedback-Liste + Kommentare.
 export async function getReview(reviewId: string) {
     const r = await db.query(

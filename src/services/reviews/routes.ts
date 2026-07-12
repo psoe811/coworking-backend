@@ -1,6 +1,6 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { sendError, assertUuid } from '../../utils/http';
-import { addFeedback, createReview, getReview, getReviewMeta, isAssignee, closeReview, ReviewAudience, Verdict } from './review.service';
+import { addFeedback, createReview, getReview, getReviewMeta, isAssignee, closeReview, deleteReview, ReviewAudience, Verdict } from './review.service';
 import { broadcastToSession } from '../../utils/broadcast';
 import { notifyReviewCreated, notifyReviewFeedback } from '../notifications/notification.service';
 import { isUuid } from '../../utils/validation';
@@ -111,6 +111,30 @@ reviewRoutes.post('/reviews/:id/close', async (req: Request, res: Response, next
         const review = await closeReview(id);
         broadcastToSession(meta.session_id, { type: 'review.closed', payload: review });
         res.json(review);
+    } catch (err) {
+        next(err);
+    }
+});
+
+// DELETE /reviews/:id — Anfrage löschen (versehentlich gesendet). Anfrager nur solange 'offen'
+// (noch kein Feedback), Owner jederzeit. review_assignees/feedback gehen per CASCADE mit.
+reviewRoutes.delete('/reviews/:id', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+        const { id } = req.params;
+        const meta = await getReviewMeta(id);
+        if (!meta) {
+            sendError(res, 404, 'Review nicht gefunden');
+            return;
+        }
+        const isOwner = await checkSessionOwner(req.user!.id, meta.session_id);
+        const isRequester = meta.requester_id === req.user!.id;
+        if (!isOwner && !(isRequester && meta.status === 'offen')) {
+            sendError(res, 403, 'Nur der Anfrager (solange offen) oder ein Owner darf die Anfrage löschen');
+            return;
+        }
+        await deleteReview(id);
+        broadcastToSession(meta.session_id, { type: 'review.deleted', payload: { id } });
+        res.status(204).send();
     } catch (err) {
         next(err);
     }
