@@ -201,7 +201,7 @@ export async function notifyReviewCreated(review: ReviewLike, assignees: string[
   try {
     if (assignees.length > 0) {
       for (const u of assignees) {
-        if (u !== review.requester_id) await safeNotify(u, review.session_id, 'review_requested', review.id);
+        if (u !== review.requester_id) await safeNotify(u, review.session_id, 'review_requested', review.id, { actor: review.requester_id, detail: 'dich gezielt um ein Review gebeten' });
       }
       return;
     }
@@ -209,7 +209,7 @@ export async function notifyReviewCreated(review: ReviewLike, assignees: string[
     const { rows } = await db.query('SELECT created_by FROM sessions WHERE id = $1', [review.session_id]);
     const creator = rows[0]?.created_by as string | undefined;
     if (creator && creator !== review.requester_id) {
-      await safeNotify(creator, review.session_id, 'review_requested', review.id);
+      await safeNotify(creator, review.session_id, 'review_requested', review.id, { actor: review.requester_id, detail: 'um ein Review gebeten (an alle)' });
     }
   } catch (err) {
     logger.error({ err }, '[Notifications] notifyReviewCreated');
@@ -219,6 +219,6 @@ export async function notifyReviewCreated(review: ReviewLike, assignees: string[
 // Feedback gegeben → den Anfragenden informieren (nicht, wenn er selbst der Reviewer war).
 export async function notifyReviewFeedback(review: ReviewLike, authorId?: string): Promise<void> {
   if (review.requester_id && review.requester_id !== authorId) {
-    await safeNotify(review.requester_id, review.session_id, 'review_feedback', review.id);
+    await safeNotify(review.requester_id, review.session_id, 'review_feedback', review.id, { actor: authorId, detail: 'dir Feedback zu deinem Review gegeben' });
   }
 }
