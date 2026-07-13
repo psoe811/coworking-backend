@@ -119,13 +119,20 @@ describe('POST /api/reviews/:id/feedback — mein Feedback', () => {
 });
 
 describe('POST /api/reviews/:id/close', () => {
-  it('200 als Anfrager + Broadcast review.closed', async () => {
-    (getReviewMeta as jest.Mock).mockResolvedValueOnce({ id: RID, session_id: SID, requester_id: 'dev-user', audience: 'all' });
+  it('200 als Reviewer (owner/member, NICHT der Anfrager) + Broadcast review.closed', async () => {
+    (getReviewMeta as jest.Mock).mockResolvedValueOnce({ id: RID, session_id: SID, requester_id: 'jemand-anders', audience: 'all' });
     (closeReview as jest.Mock).mockResolvedValueOnce({ ...AGG, status: 'abgeschlossen' });
     const res = await request(app).post(`/api/reviews/${RID}/close`).send({});
     expect(res.status).toBe(200);
     expect(res.body.status).toBe('abgeschlossen');
     expect(broadcastToSession).toHaveBeenCalledWith(SID, expect.objectContaining({ type: 'review.closed' }));
+  });
+
+  it('403: der Anfrager darf sein EIGENES Review NICHT abschließen (auch als owner/member)', async () => {
+    (getReviewMeta as jest.Mock).mockResolvedValueOnce({ id: RID, session_id: SID, requester_id: 'dev-user', audience: 'all' });
+    const res = await request(app).post(`/api/reviews/${RID}/close`).send({});
+    expect(res.status).toBe(403);
+    expect(closeReview).not.toHaveBeenCalled();
   });
 });
 

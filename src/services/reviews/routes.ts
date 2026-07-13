@@ -95,7 +95,7 @@ reviewRoutes.post('/reviews/:id/feedback', async (req: Request, res: Response, n
     }
 });
 
-// POST /reviews/:id/close — abschließen (Anfrager oder owner). Für audience='all' der explizite Abschluss.
+// POST /reviews/:id/close — abschließen: jeder Reviewer (owner/member) AUßER dem Anfrager selbst.
 reviewRoutes.post('/reviews/:id/close', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
         const { id } = req.params;
@@ -104,8 +104,10 @@ reviewRoutes.post('/reviews/:id/close', async (req: Request, res: Response, next
             sendError(res, 404, 'Review nicht gefunden');
             return;
         }
-        if (meta.requester_id !== req.user!.id && !(await checkSessionOwner(req.user!.id, meta.session_id))) {
-            sendError(res, 403, 'Nur der Anfrager oder ein Owner darf abschließen');
+        // Reviewer (owner/member) dürfen abschließen — der Anfrager NICHT sein eigenes Review.
+        if (!(await ensureReviewer(req.user!.id, meta.session_id, res))) return;
+        if (meta.requester_id === req.user!.id) {
+            sendError(res, 403, 'Der Anfrager darf sein eigenes Review nicht abschließen');
             return;
         }
         const review = await closeReview(id);
