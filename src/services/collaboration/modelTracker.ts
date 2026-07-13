@@ -10,17 +10,18 @@
 import type * as Y from 'yjs';
 import { ChangeRecord, AwarenessEvent, AWARENESS_EVENT, ChangeWhat, ConflictPayload } from './awareness.types';
 import { toPlainModel } from './model.types';
+import { settings } from '../../config/settings';
 
-const FRESH_MS = Number(process.env.AWARENESS_FRESH_MS ?? 45_000);
-const FEED_THROTTLE_MS = Number(process.env.AWARENESS_FEED_MS ?? 2_000);
+const FRESH_MS = settings.awareness.freshMs;
+const FEED_THROTTLE_MS = settings.awareness.feedThrottleMs;
 // Normaler Cooldown: nach einem gezeigten Konflikt für (Element, Opfer) diese Zeit lang keinen
 // zweiten erzeugen, auch wenn technisch weitere kleine Änderungen reinkommen (z. B. Drag-Frames).
 // Bewusst kurz gehalten: ein zu langer Cooldown würde einen echten NEUEN Konflikt am selben
 // Element/Opfer verschlucken, der zufällig ins selbe Zeitfenster fällt.
-const CONFLICT_COOLDOWN_MS = Number(process.env.CONFLICT_COOLDOWN_MS ?? 2_000);
+const CONFLICT_COOLDOWN_MS = settings.conflict.cooldownMs;
 // Cooldown nach einer BEWUSSTEN Reaktion (Behalten/Verwerfen) — etwas länger als der normale,
 // aber ebenfalls kurz gehalten (s.o.).
-const CONFLICT_ACK_SUPPRESS_MS = Number(process.env.CONFLICT_ACK_SUPPRESS_MS ?? 5_000);
+const CONFLICT_ACK_SUPPRESS_MS = settings.conflict.ackSuppressMs;
 
 // Plain-Form des Modells (wie model.types.toPlainModel liefert).
 export interface PlainModel {

@@ -17,13 +17,14 @@ import { notifyConflict, createNotification } from '../notifications/notificatio
 import { ConflictPayload } from '../collaboration/awareness.types';
 import { isUuid } from '../../utils/validation';
 import { broadcastToSession } from '../../utils/broadcast';
+import { settings } from '../../config/settings';
 
 const sessionConnections = new Map<string, Set<WebSocket>>();
 // Verbindung (Yjs-Transaktions-origin) → userId, damit die Awareness den Auslöser einer Änderung kennt.
 const connUsers = new Map<unknown, string>();
 
 // A2 — Drosselung der Konflikt-Benachrichtigungen pro (Session,Opfer).
-const CONFLICT_NOTIFY_THROTTLE_MS = Number(process.env.CONFLICT_NOTIFY_MS ?? 30_000);
+const CONFLICT_NOTIFY_THROTTLE_MS = settings.conflict.notifyThrottleMs;
 const conflictNotifyAt = new Map<string, number>();
 
 // A1 — lokale Präsenz: ist dieser Nutzer aktuell mit der Session verbunden? (für die „aktiv"-Filterung)
@@ -130,7 +131,7 @@ function unsubscribeSessionIfIdle(sessionId: string): void {
   }
 }
 
-const DEBOUNCE_MS = 5000;
+const DEBOUNCE_MS = settings.save.debounceMs;
 
 // ── "Aktuell geladen" — sessionweite Markierung, welche History-Version dem geteilten
 // Live-Canvas gerade entspricht ──────────────────────────────────────────────────────
@@ -173,7 +174,7 @@ function invalidateActiveVersionOnModelChange(sessionId: string): void {
   if (suppressUntil && Date.now() < suppressUntil) return; // eigene Restore-Schreibaktion — ignorieren
   setActiveVersion(sessionId, null);
 }
-const REDIS_SNAPSHOT_TTL = 60 * 60 * 24; // 24 Stunden
+const REDIS_SNAPSHOT_TTL = settings.save.redisSnapshotTtlSeconds; // Default 24 h
 
 // Präsenzverwaltung (M22): TTL in Sekunden, Heartbeat-Intervall in Millisekunden.
 // Invariante: HEARTBEAT_INTERVAL < (PRESENCE_TTL * 1000) / 2
@@ -181,8 +182,8 @@ const PRESENCE_TTL = 30;
 const HEARTBEAT_INTERVAL = 10_000;
 
 // N3 — WebSocket-Abuse-Schutz (env-konfigurierbar): Verbindungslimit pro Nutzer + max. Frame-Größe.
-const WS_MAX_CONN_PER_USER = Number(process.env.WS_MAX_CONN_PER_USER ?? 20);
-const WS_MAX_PAYLOAD = Number(process.env.WS_MAX_PAYLOAD ?? 5 * 1024 * 1024); // 5 MB
+const WS_MAX_CONN_PER_USER = settings.ws.maxConnPerUser;
+const WS_MAX_PAYLOAD = settings.ws.maxPayloadBytes; // Default 5 MB
 const userConnections = new Map<string, number>();
 
 // N6 — Save-Listener-Tracking ohne Monkey-Patch am Y.Doc (GC-freundlich via WeakSet).

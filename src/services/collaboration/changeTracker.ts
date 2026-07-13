@@ -7,10 +7,11 @@
 // die reinen Regel-Funktionen (evaluateDeletion/evaluateOverlap/evaluateStatementConflict) sind isoliert testbar.
 import type * as Y from 'yjs';
 import { ChangeRecord, AwarenessEvent, AWARENESS_EVENT, ConflictPayload } from './awareness.types';
+import { settings } from '../../config/settings';
 
-const FRESH_MS = Number(process.env.AWARENESS_FRESH_MS ?? 45_000);
-const FEED_THROTTLE_MS = Number(process.env.AWARENESS_FEED_MS ?? 2_000);
-const OVERLAP_THROTTLE_MS = Number(process.env.AWARENESS_OVERLAP_MS ?? 3_000);
+const FRESH_MS = settings.awareness.freshMs;
+const FEED_THROTTLE_MS = settings.awareness.feedThrottleMs;
+const OVERLAP_THROTTLE_MS = settings.awareness.overlapMs;
 
 export interface User { userId: string; name?: string }
 

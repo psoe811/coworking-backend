@@ -125,12 +125,29 @@ describe('H7 — PATCH-Rechte: Assignee darf NUR den Status ändern (Enforce-Mod
     expect(res.status).toBe(403);
   });
 
-  it('member darf trotzdem alles (Titel ändern) → 200', async () => {
+  it('member darf Meta (Titel) ändern → 200', async () => {
     (db.query as jest.Mock)
       .mockResolvedValueOnce({ rows: [FAKE_TASK] })                        // getTask
       .mockResolvedValueOnce({ rows: [{ role: 'member' }] })               // getSessionRole → Editor
       .mockResolvedValueOnce({ rows: [{ ...FAKE_TASK, title: 'neu' }] });  // updateTask
     const res = await request(app).patch(`/api/tasks/${TID}`).send({ title: 'neu' });
+    expect(res.status).toBe(200);
+  });
+
+  it('member (nicht Assignee) darf den Status einer ZUGEWIESENEN Aufgabe NICHT ändern → 403', async () => {
+    (db.query as jest.Mock)
+      .mockResolvedValueOnce({ rows: [{ ...FAKE_TASK, assignee_user_id: 'jemand-anders' }] }) // getTask (zugewiesen)
+      .mockResolvedValueOnce({ rows: [{ role: 'member' }] });                                  // getSessionRole → Editor
+    const res = await request(app).patch(`/api/tasks/${TID}`).send({ status: 'done' });
+    expect(res.status).toBe(403);
+  });
+
+  it('owner/member darf Status einer UNZUGEWIESENEN Aufgabe setzen → 200 (Fallback)', async () => {
+    (db.query as jest.Mock)
+      .mockResolvedValueOnce({ rows: [FAKE_TASK] })                         // getTask (assignee null)
+      .mockResolvedValueOnce({ rows: [{ role: 'member' }] })                // getSessionRole → Editor
+      .mockResolvedValueOnce({ rows: [{ ...FAKE_TASK, status: 'done' }] }); // updateTask
+    const res = await request(app).patch(`/api/tasks/${TID}`).send({ status: 'done' });
     expect(res.status).toBe(200);
   });
 });

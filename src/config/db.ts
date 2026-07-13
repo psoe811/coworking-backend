@@ -2,6 +2,7 @@
 // Exportiert den Connection-Pool (db) und eine Startfunktion (connectDB).
 import { Pool } from 'pg';
 import { logger } from './logger';
+import { settings } from './settings';
 
 // Pool = Sammlung von offenen Datenbankverbindungen, die wiederverwendet werden.
 // Statt bei jeder Anfrage eine neue Verbindung aufzubauen (langsam),
@@ -13,7 +14,7 @@ export const db = new Pool({
   database: process.env.DB_NAME ?? 'projekt5',
   user: process.env.DB_USER ?? 'postgres',
   password: process.env.DB_PASSWORD ?? 'postgres',
-  max: 25, // 25 von 100 PostgreSQL-Standard-Verbindungen — lässt Raum für zweite Instanz beim Deployment
+  max: settings.db.poolMax, // Default 25 von 100 PostgreSQL-Verbindungen — lässt Raum für eine zweite Instanz
   idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 5000,
 });
