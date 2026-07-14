@@ -1,0 +1,47 @@
+% !TeX root = ../doku-latex.tex
+\chapter{Anforderungen aus dem Lastenheft: Soll und Ist}
+
+Abgleich der verbindlichen Anforderungen (Lastenheft, 29.04.2026) mit dem Umgesetzten. Legende: \ding{51} erfüllt · \ding{51}+ erfüllt und übertroffen.
+
+\begin{table}[htbp]
+\centering
+\caption{Funktionale Anforderungen: Soll und Ist}
+\label{tab:sollist-fa}
+\begin{tabular}{@{}l p{0.42\linewidth} p{0.4\linewidth}@{}}
+\toprule
+ID & Anforderung & Status (Umsetzung)\\
+\midrule
+FA-01 & Mehrere Nutzer gleichzeitig an derselben Aufgabe & \ding{51} Yjs-CRDT, ohne Sperren\\
+FA-02 & Änderungen in Echtzeit sichtbar & \ding{51}+ $<$ 100 ms (Ziel ≤ 1000 ms)\\
+FA-03 & Nachvollziehbar wer/was/wann & \ding{51} Versionsverlauf + Autoren-Zuordnung\\
+FA-04 & Widersprüchliche Änderungen behandelt & \ding{51}+ CRDT + semantische Erkennung\\
+FA-05 & Integration SQL Playground & \ding{51} M10 fertig\\
+FA-06 & Kommentare zu Zwischenständen & \ding{51}+ Threads, Auflösen, @-Erwähnungen\\
+FA-07 & Versionsverlauf einsehbar & \ding{51} History, Diff, Wiederherstellung\\
+FA-08 & Integration Modellierungstool & \ding{51} M11 als P1 vorführbar\\
+FA-09 & Peer-Review & \ding{51}+ gezielt/alle, Prüfmodus, Feedback\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{Nicht-funktionale Anforderungen: Soll und Ist}
+\label{tab:sollist-nfa}
+\begin{tabular}{@{}l p{0.42\linewidth} p{0.4\linewidth}@{}}
+\toprule
+ID & Anforderung & Status (Umsetzung)\\
+\midrule
+NFA-01 & Sprachunabhängig & \ding{51} REST + WebSocket, JSON\\
+NFA-02 & Etablierter Standard & \ding{51} REST, RFC 6455\\
+NFA-03 & Keine eigene Nutzerverwaltung & \ding{51} Bearer-Token, Plattform-Projekt\\
+NFA-04 & Ohne Kernänderung anbindbar & \ding{51} generisches, protokollbasiertes Modell\\
+NFA-05 & Latenz ≤ 1000 ms & \ding{51}+ p95 7 ms im Lasttest\\
+NFA-06 & ≥ 5 gleichzeitige Nutzer & \ding{51}+ Lasttest mit 1.000 Verbindungen\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Alle \texttt{muss}- und \texttt{soll}-Anforderungen sind erfüllt, mehrere übertroffen; die Abgrenzungen (keine eigene Nutzerverwaltung, kein produktionsreifes System, keine Mobile-App) wurden eingehalten.
+
+\textbf{Über das Lastenheft hinaus} kamen literaturgetrieben (Abschnitt~\ref{sec:abweichungen}), additiv und ohne Umbau bestehender Meilensteine weitere Funktionen hinzu: Zugriffskontrolle, semantische Konfliktbehandlung, asynchrone Zusammenarbeit, Awareness, Aufgaben-Koordination, Datenhoheit/DSGVO, synchroner Chat und Produktionsreife. Der Umfang wuchs so von M1–M15 auf M1–M23 plus die Stränge N1 (Zugriffskontrolle) und Schicht 2. Die inhaltliche Beschreibung steht in Kapitel~\ref{chap:umsetzung}, die Zuordnung zur Literatur in Anhang~\ref{app:literatur}.

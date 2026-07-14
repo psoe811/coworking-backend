@@ -1,0 +1,32 @@
+% !TeX root = ../doku-latex.tex
+\chapter{Umsetzung}\label{chap:umsetzung}
+
+Dieses Kapitel beschreibt, \textbf{wie} das Konzept aus Kapitel~\ref{chap:konzept} realisiert wurde, mit Schwerpunkt auf den Entscheidungen, die sich erst in der Umsetzung ergaben. Der zeitliche Verlauf und die Arbeitsweise stehen in Kapitel~\ref{chap:organisation}.
+
+\textbf{Echtzeit-Kern.} Der WebSocket-Server setzt auf y-websocket auf; die eigentliche Synchronisation, also gleichzeitiges Bearbeiten mit unter 100 ms sichtbarer Latenz, liefert Yjs. Eigener Aufwand floss in Session-Verwaltung, Cursor-Awareness und die Persistenz: Ein Redis-first-Ansatz mit Debounce hält den CRDT-Zustand vor und schreibt gebündelt nach PostgreSQL; dieselbe Strategie trägt später die Offline-Fähigkeit. Darauf entstanden Versionsverlauf (mit zeilenweisem Diff), positionsbezogene Kommentare und das Peer-Review, angelehnt an Modern Code Review~\parencite{BacchelliBird2013}. Beim Review zeigte sich in der Praxis, dass zwei Zustände (offen/abgeschlossen) nicht genügen: Ohne sichtbaren Zwischenstand war nicht erkennbar, ob bereits jemand prüft. Ergänzt wurde ein dritter Status mit Claim-Mechanismus (Abbildung~\ref{fig:review}).
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.62\linewidth]{abb4_review_zustand}
+\caption{Peer-Review als Zustandsdiagramm (dreistufig, mit Claim und Prüfmodus).}
+\label{fig:review}
+\end{figure}
+
+\textbf{Kollaborations-Schicht.} Der größere Teil der Umsetzung entstand nach einer Zwischenbilanz Anfang Juni, in der das Team die Fachliteratur systematisch auf Funktionen jenseits der reinen Synchronisation auswertete (Verlauf und Begründung: Abschnitt~\ref{sec:abweichungen}). Auf dem Kern wuchs so die eigentliche Co-Working-Schicht: ein Rollenmodell (owner/member/commentator/spectator)~\parencite{Ellis1991}, eine semantische Konflikterkennung~\parencite{Almishev2025}, Benachrichtigungen mit „seit letztem Besuch“~\parencite{TamGreenberg2006}, Kommentar-Threads mit @-Erwähnungen, Aufgaben, ein privates Arbeitsmodell mit Veröffentlichen sowie Datenexport (Local-First)~\parencite{Kleppmann2019}. Zwei Entscheidungen prägen sie: Die Rollen werden nicht nur in der Oberfläche, sondern im REST- \textbf{und} WebSocket-Schreibpfad durchgesetzt; und die Konflikterkennung liegt als eigene Schicht über dem CRDT. Sie meldet semantische Kollisionen (etwa: gelöscht, während ein anderer daran arbeitet), die der rein technische Merge nicht erfasst (Abbildung~\ref{fig:crdt}). Den vollständigen Bezug der Funktionen zur Literatur fasst Anhang~\ref{app:literatur} zusammen.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{abb3_crdt_konflikt}
+\caption{Echtzeit-Synchronisation (CRDT, technische Konsistenz) und semantische Konflikterkennung (Schicht 2).}
+\label{fig:crdt}
+\end{figure}
+
+\textbf{Integration.} Für beide Zielwerkzeuge wurde die Backend-Seite vollständig vorbereitet (\texttt{Y.Text} für den SQL-Editor, \texttt{Y.Map} für Diagramme) und in einem Integrationsleitfaden dokumentiert. Der formale Liefergegenstand bleibt das Backend samt Protokoll. Die eigentliche Frontend-Integration übernahmen zwei Untergruppen des Teams: Silas und Egemen für den SQL Playground (M10), Pierre und Alex für das Modellierungstool (M11). Beide starteten von einem lauffähigen Backend und setzten die aus der Literatur abgeleiteten Funktionen im jeweiligen Editor um. Dabei fielen laufend Lücken und sinnvolle Erweiterungen auf, die das Backend ergänzten und verbesserten; Frontend und Backend entwickelten sich so iterativ gemeinsam weiter. Während der Integration fiel eine Architekturentscheidung: Binär- und JSON-Verkehr im selben Socket führte zu einem Decoding-Fehler; seitdem laufen zwei getrennte WebSocket-Kanäle (\texttt{/sync} binär, \texttt{/events} JSON). Die Auth-Anbindung (M12) ist als Middleware mit Adapter umgesetzt, der unterschiedliche Token-Feldnamen erkennt.
+
+\textbf{Produktionsreife.} Um die geforderte Integrierbarkeit auch betrieblich zu belegen, entstanden ein Betriebshandbuch mit Reverse-Proxy-/TLS-Referenz, eine Readiness-Probe (prüft Datenbank und Redis aktiv) und Prometheus-Metriken. Für personenbezogene Daten kamen ein verschlüsseltes Backup, ein Aufbewahrungs-/Anonymisierungsjob und ein Verarbeitungsverzeichnis hinzu. Bei mehreren Server-Instanzen trat ein Fehler auf: Der Start einer Instanz löschte die Präsenzdaten der anderen. Behoben wurde er durch ein TTL-basiertes Heartbeat-Verfahren und mit einem Lasttest über 1.000 gleichzeitige WebSocket-Verbindungen (p95-Latenz 7 ms) bestätigt.
+
+\textbf{Herausforderungen.} Drei sicherheits- bzw.\ korrektheitsrelevante Punkte fielen im Verlauf auf und wurden nachgezogen: (1) Vor dem Rollenmodell konnte jeder eingeloggte Nutzer mit bekannter Session-ID jede Session bearbeiten (IDOR-artig); behoben wurde das über die Mitgliedschaftstabelle mit rollenbasierter Prüfung. (2) Die von Yjs vergebene clientID wechselt bei jedem Reconnect und taugt nicht zur dauerhaften Autorschaft, weshalb sie durch eine nutzerbasierte, persistente Zuordnung ersetzt wurde. (3) Das Rollen-Gating griff zunächst nur in REST, nicht im WebSocket-Schreibpfad, und wurde dort nachgezogen. Organisatorisch war das M11-Frontend ein Reibungspunkt: Es liegt in einem separaten, nicht über den zentralen Remote teilbaren Repository und musste über manuell gepflegte „Flat-Copies“ nachgezogen werden, was tragfähig, aber fehleranfällig war.
+
+\textbf{Stand bei Abgabe.} Das Backend ist funktional abgeschlossen und durch 305 automatisierte Tests abgesichert; der SQL Playground (M10) ist fertig integriert, das Modellierungstool (M11) als vorführbarer Stand eingefroren. Offen ist allein die produktive Inbetriebnahme durch Dritte: das endgültige Token-Format des Plattform-Projekts (M12), der TLS-Go-Live durch die Hochschul-IT (M19) und die betriebliche Einrichtung der Backups (M21).
+
+Die vollständige technische Dokumentation (API-Referenz, Nutzungs- und Integrationshandbuch, Setup und Projektstruktur) findet sich im Projektordner (\texttt{README} und \texttt{docs/}).

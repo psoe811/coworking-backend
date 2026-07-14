@@ -1,0 +1,6 @@
+% !TeX root = ../doku-latex.tex
+\chapter{Zusammenfassung}
+
+In diesem Projekt geht es darum, mehreren Menschen das gleichzeitige und nachvollziehbare Arbeiten an denselben digitalen Inhalten zu ermöglichen. Gemeint ist echte Zusammenarbeit dort, wo Werkzeuge bislang meist nur auf einen einzelnen Nutzer ausgelegt sind. Bereitgestellt wird das durch einen eigenständigen Backend-Dienst, der sich systemübergreifend integrieren lässt; als Testfall dienten der SQL Playground und das Modellierungstool.
+
+Umgesetzt wurde eine CRDT-basierte Synchronisation (Yjs über WebSocket) mit REST-Schnittstelle für Sessions, Versionsverlauf, Kommentare und ein dreistufiges Peer-Review. Darüber hinaus entstanden ein rollenbasiertes Zugriffsmodell, eine semantische Konflikterkennung, Offline-Fähigkeit sowie eine Betriebs-, Monitoring- und DSGVO-Grundlage. Zum Zeitpunkt der Abgabe sind 305 automatisierte Tests grün und ein Lasttest mit 1.000 gleichzeitigen WebSocket-Verbindungen wurde bestanden.

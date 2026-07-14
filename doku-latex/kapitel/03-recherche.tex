@@ -1,0 +1,15 @@
+% !TeX root = ../doku-latex.tex
+\chapter{Ausgangssituation und Recherche}
+
+\textbf{Ist-Analyse.} Die beiden als Testfall gewählten Werkzeuge, der SQL Playground und das Modellierungstool, waren bereits vorhanden, unterstützten bis dahin aber jeweils nur Einzelnutzer.
+
+Es fehlten: Echtzeit-Synchronisation zwischen Nutzern, eine Möglichkeit zur gemeinsamen Bearbeitung, ein Versionsverlauf, ein Peer-Review-System sowie eine kollaborative Schnittstelle, an die andere Werkzeuge andocken können.
+
+\textbf{Literaturrecherche.} Parallel zur Konzeptphase wertete das Team elf wissenschaftliche Arbeiten aus dem CSCW-/Groupware-Umfeld sowie zur CRDT-Technologie aus. Leitend war die Frage, welche Eigenschaften ein Werkzeug über die reine Synchronisation hinaus zum Co-Working-Tool machen. Jede Quelle wurde als Zusammenfassung dokumentiert und in einem themenbezogenen Leitfaden mit den eigenen Anforderungen verknüpft; daraus entstand zusätzlich zum Lastenheft ein Anforderungskatalog aus der Literatur.
+
+Die Recherche deckte drei Themenblöcke ab:
+\begin{itemize}
+  \item \textbf{Konfliktauflösung} (CRDT vs.\ Operational Transformation): Grundlage der zentralen Technologieentscheidung \parencite{SunEllis1998,Shapiro2011,Nicolaescu2016}.
+  \item \textbf{Groupware \& Awareness} (Groupware-Heuristiken, Zugriffskontrolle, asynchrone Change-Awareness): Prüfliste für Funktionen jenseits der reinen Synchronisation \parencite{Schmidt2002,Baker2002,TamGreenberg2006,Ellis1991}.
+  \item \textbf{Peer-Review \& Local-First}: fachliche Grundlage für Review-Workflow und Offline-Fähigkeit \parencite{BacchelliBird2013,Kleppmann2019}.
+\end{itemize}

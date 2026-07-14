@@ -1,0 +1,53 @@
+% !TeX root = ../doku-latex.tex
+\chapter{Konzept und Entwurf}\label{chap:konzept}
+
+\textbf{Systemarchitektur.} Der Kollaborations-Dienst besteht aus einem zentralen Backend-Server, der intern in vier Service-Module aufgeteilt ist: einen WebSocket Service für Verbindungsverwaltung und Echtzeit-Broadcasting, einen Sync Service auf Basis von Yjs für Dokumentzustand und Konfliktauflösung, einen History Service für Versionsverlauf, Diffs und Autor-Tracking sowie einen Comments \& Review Service für Kommentare und den Peer-Review-Workflow. Clients verbinden sich über REST für strukturierte Daten und über WebSocket für Echtzeit-Synchronisation und Live-Events.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{abb1_architektur}
+\caption{Architektur des Kollaborations-Servers (drei Schichten: Clients, Server, Persistenz).}
+\label{fig:architektur}
+\end{figure}
+
+\begin{table}[htbp]
+\centering
+\caption{Technologieauswahl und Begründung}
+\label{tab:tech}
+\begin{tabular}{@{}p{0.16\linewidth} p{0.24\linewidth} p{0.5\linewidth}@{}}
+\toprule
+Bereich & Technologie & Begründung\\
+\midrule
+Laufzeit & Node.js 20 LTS, TypeScript 5 & Non-blocking I/O für viele gleichzeitige WebSocket-Verbindungen; Yjs primär für Node ausgelegt\\
+API Gateway & Express.js, ws & Leichtgewichtiger HTTP-Server; ws wird direkt von y-websocket genutzt\\
+Echtzeit-Sync & Yjs, y-websocket, y-indexeddb & CRDT-Kernbibliothek löst Konflikte deterministisch ohne Server-Koordination; y-indexeddb ermöglicht Offline-Fallback\\
+Persistenz & PostgreSQL, Redis & PostgreSQL für dauerhafte Daten; Redis für flüchtigen Session-State und Pub/Sub-Broadcast zwischen Instanzen\\
+Client-Integration & y-codemirror.next & Fertiges Yjs-Binding für CodeMirror 6, keine Eigenentwicklung nötig\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Zentrale Entscheidung: CRDT statt Operational Transformation.} Für die Konfliktauflösung standen zwei etablierte Ansätze zur Wahl: Operational Transformation (OT, u.\,a.\ bei Google Docs) und Conflict-free Replicated Data Types (CRDT). Die Wahl fiel auf CRDT: Anders als OT, das meist eine zentrale Koordinationsinstanz voraussetzt, führen CRDTs gleichzeitige Änderungen deterministisch und ohne vorherige Abstimmung zusammen~\parencite{Shapiro2011}. Das ist einfacher zu betreiben und von vornherein offline-fähig. Mit Yjs stand zudem eine ausgereifte CRDT-Implementierung mit WebSocket-Provider bereit~\parencite{Nicolaescu2016}, sodass die Sync-Schicht nicht selbst entwickelt werden musste.
+
+\textbf{Datenmodell.} Zentrale Tabelle ist \texttt{sessions}. Sie bildet den gemeinsamen Ankerpunkt für alle anderen Entitäten. Die vier abhängigen Tabellen \texttt{documents}, \texttt{comments}, \texttt{reviews} und \texttt{history} referenzieren \texttt{sessions} jeweils über einen Fremdschlüssel.
+
+\begin{table}[htbp]
+\centering
+\caption{Kern-Datenmodell}
+\label{tab:datenmodell}
+\begin{tabular}{@{}l p{0.68\linewidth}@{}}
+\toprule
+Tabelle & Zweck\\
+\midrule
+\texttt{sessions}  & Kollaborative Arbeitssitzung, Ersteller, Zeitstempel\\
+\texttt{documents} & Aktueller Yjs-Dokumentzustand als Binär-Snapshot\\
+\texttt{history}   & Versionsverlauf mit Autor, Inhalt bzw.\ Diff\\
+\texttt{comments}  & Positionsbezogene Kommentare\\
+\texttt{reviews}   & Peer-Review-Anfragen, Status, Feedback\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Schnittstellenkonzept.} Für den Zugriff von außen wurden zwei ergänzende Protokolle festgelegt: eine REST-Schnittstelle für Sessions, Versionsverlauf, Kommentare und Reviews sowie ein WebSocket-Kanal für die Yjs-Synchronisation und Live-Events (später in zwei getrennte Kanäle aufgeteilt, siehe Kapitel~\ref{chap:umsetzung}). Beide sind sprachunabhängig und folgen etablierten Standards (REST, RFC 6455 für WebSocket), damit andere Projektgruppen ohne Rückfragen andocken können. Die Anbindung an das Plattform-Projekt erfolgt über Bearer-Token: Jeder Aufruf enthält einen Token, der gegen die Auth-Schnittstelle des Plattform-Projekts validiert wird; eine eigene Nutzerdatenbank entfällt.
+
+\textbf{Erweiterung des Entwurfs im Projektverlauf.} Nach Abschluss der Kernarchitektur wurde der Entwurf in der zweiten Projekthälfte um eine Kollaborations- und Awareness-Schicht (Zugriffskontrolle, semantische Konflikterkennung, asynchrone Nutzung) sowie ein Betriebs- und DSGVO-Konzept erweitert. Diese Erweiterungen bauen additiv auf der bestehenden Architektur auf und erforderten keinen Umbau der Kernkomponenten; sie sind in Kapitel~\ref{chap:umsetzung} und Abschnitt~\ref{sec:abweichungen} beschrieben.

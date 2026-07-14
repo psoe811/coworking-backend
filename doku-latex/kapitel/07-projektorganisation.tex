@@ -1,0 +1,91 @@
+% !TeX root = ../doku-latex.tex
+\chapter{Projektorganisation}\label{chap:organisation}
+
+\section{Projektplanung mit Phasen und Meilensteinen}\label{sec:planung}
+
+Das Pflichtenheft legte fünf Phasen mit 15 Meilensteinen fest:
+
+\begin{table}[htbp]
+\centering
+\caption{Geplante Phasen laut Pflichtenheft}
+\label{tab:phasen1}
+\begin{tabular}{@{}p{0.2\linewidth} l l p{0.4\linewidth}@{}}
+\toprule
+Phase & Meilensteine & Zeitraum & Inhalt\\
+\midrule
+Phase 1 – Fundament & M1–M3 & KW 19 & Repository, Datenbankschema, API Gateway\\
+Phase 2 – Echtzeit-Kern & M4–M6 & KW 20/21 & WebSocket-Server, Yjs, Persistenz\\
+Phase 3 – Features & M7–M9 & KW 22/23 & Versionsverlauf, Kommentare, Peer-Review\\
+Phase 4 – Integration & M10–M12 & KW 24/25/26 & SQL Playground, Modellierungstool, Auth\\
+Phase 5 – Abschluss & M13–M15 & KW 27/28 & Tests, Dokumentation, Demo\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Im Projektverlauf kamen zwei weitere Phasen hinzu (Begründung und Ablauf in Abschnitt~\ref{sec:abweichungen}):
+
+\begin{table}[htbp]
+\centering
+\caption{Im Verlauf ergänzte Phasen}
+\label{tab:phasen2}
+\begin{tabular}{@{}p{0.24\linewidth} l l p{0.36\linewidth}@{}}
+\toprule
+Phase & Meilensteine & Zeitraum & Inhalt\\
+\midrule
+Phase 6 – Asynchron & M16–M18, M23 & KW 24–25 & Offline, Benachrichtigungen, Threads\\
+Phase 7 – Produktionsreife & M19–M22 & KW 25–27 & Betrieb/TLS, Observability, Backup/DSGVO, Lasttest\\
+Phase 8 – FE-/BE-Optimierung & iterativ & KW 26–29 & Frontend-Integration; dabei laufend Backend-Lücken geschlossen\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Diese zusätzlichen Phasen ordnen die Ergebnisse nachträglich; in der Umsetzung folgten sie bereits der veränderten, nicht mehr streng sequenziellen Arbeitsweise (Details in Abschnitt~\ref{sec:abweichungen}). \textbf{Phase 8} ist dabei kein Meilenstein-Bündel, sondern beschreibt das \textbf{iterative Zusammenspiel von Frontend und Backend}: Die Frontend-Untergruppen setzten die literaturbasierten Funktionen gegen das jeweils aktuelle Backend um; die dabei sichtbar werdenden Lücken wurden anschließend im Backend geschlossen. Dieses Wechselspiel aus Umsetzen, Lücken erkennen und Backend verbessern wiederholte sich, bis Frontend und Backend zusammenpassten; das Vorgehen ähnelt dem EM-Algorithmus, der abwechselnd schätzt und optimiert, bis er konvergiert.
+
+Die angegebenen Kalenderwochen sind die ursprüngliche Planungsreferenz aus dem Pflichtenheft. In der Praxis durchlief das Team die geplanten Phasen schneller als erwartet, sodass sich die späteren Phasen zeitlich überlappten und Raum für die Erweiterungen entstand (Abbildung~\ref{fig:timeline}).
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{abb5_phasen_timeline}
+\caption{Projektverlauf: von der sequenziellen Planung zur iterativen Arbeitsweise (KW 19–29).}
+\label{fig:timeline}
+\end{figure}
+
+\textbf{Festtermine:} Abgabe Pflichtenheft 06.05.2026 · Zwischenpräsentation 03.06.2026 (M5, M7, M8 demonstriert) · Abgabe Projektausarbeitung 14.07.2026 · Abschlusspräsentation 15.07.2026.
+
+\section{Aufgabenverteilung innerhalb der Gruppe}
+
+Der Kern, also die Phasen 1–3 (M1–M9) mit den grundlegenden Architekturentscheidungen, entstand gemeinsam im gesamten Team. Ab der Projektmitte teilte sich die Arbeit in etwa gleichgewichtige, parallel bearbeitbare Schwerpunkte auf:
+
+\begin{table}[htbp]
+\centering
+\caption{Schwerpunkte ab Projektmitte}
+\label{tab:aufgaben}
+\begin{tabular}{@{}p{0.22\linewidth} p{0.7\linewidth}@{}}
+\toprule
+Person & Schwerpunkte (ab Projektmitte)\\
+\midrule
+\textbf{Michael Albach} (Projektleitung) & Projektleitung und Meilensteinplanung; Backend-Architektur; Auth-Anbindung an das Plattform-Projekt (M12); Integration und Backend-Bugfixing\\
+\textbf{Silas Teutschländer} & M10-Frontend (SQL Playground); Umstellung auf zwei WebSocket-Kanäle; Offline-Grundlage (M16); Multi-Instance-Härtung und Lasttest (M22)\\
+\textbf{Egemen Demir} & M10-Frontend (SQL Playground); Produktionsreife: Betriebshandbuch und TLS-Referenz (M19), Observability (M20), Backup, Datenexport und DSGVO (M21); Protokollführung und organisatorische Aufgaben\\
+\textbf{Pierre Simon Oyono Essam} & M11-Frontend: Konflikt-Dialog und Veröffentlichen ins Live-Dokument; Benachrichtigungen (M17), Kommentar-Threads mit @-Erwähnungen (M18) und review-zentrierte Kommentare (M23)\\
+\textbf{Alex Roy Nyamsi Nitchougno} & Integration der Yjs-Sync-Bibliothek; M11-Frontend: Modell-Synchronisation (Y.Map/Y.Array), Rollen-UI, Draft-Tab und Kanten\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Grundsatzentscheidungen blieben trotz der Aufteilung Teamsache; koordiniert wurde über Trello (Aufgaben) und Discord (Abstimmung), versioniert mit Git. So ließen sich die Schwerpunkte parallel und ohne gegenseitige Blockaden vorantreiben.
+
+Insgesamt investierte das Team über die gesamte Laufzeit geschätzt rund 500 Personenstunden, inklusive Meetings, Abstimmung und Dokumentation.
+
+\section{Abweichungen vom ursprünglichen Plan}\label{sec:abweichungen}
+
+Bis Anfang Juni arbeitete das Team eng am Meilensteinplan (sequenziell bis etwa M11), mit wöchentlichen Statusberichten; am Backend arbeiteten bis M9 alle gemeinsam. Zu diesem Zeitpunkt war im Wesentlichen erst die Datenschicht eingerichtet und lauffähig. Die darauf aufsetzenden Funktionen (Versionsverlauf, Peer-Review u.\,a.) waren noch sehr einfach umgesetzt. Eine Zwischenbilanz am 05.06.2026 machte deutlich, dass diese Kernfunktionen zu simpel gedacht waren; um daraus ein vollwertiges Co-Working-Tool zu machen, wurde eine weitere Recherche gestartet. Das veränderte sowohl den Umfang als auch die Arbeitsweise.
+
+Der \textbf{Umfang} wuchs additiv auf der bestehenden CRDT-Architektur, ohne einen Meilenstein umzubauen:
+\begin{itemize}
+  \item neue Meilensteine \textbf{M16–M23} (Offline, Benachrichtigungen, Threads, Betrieb/TLS, Observability, Backup/DSGVO, Lasttest, review-zentrierte Kommentare) sowie die nicht nummerierten Stränge \textbf{Zugriffskontrolle (N1)} und \textbf{semantische Konflikterkennung (Schicht 2)};
+  \item das \textbf{Peer-Review} von zwei auf drei Zustände (mit Claim-Mechanismus), später gezielte Adressierung und getrennte Abschluss-Berechtigung;
+  \item der \textbf{Testumfang} von 129 (9 Suiten) auf 305 (27 Suiten); der Multi-Instance-Lasttest wurde vorgezogen (04.07.), um Ergebnisse für diese Ausarbeitung zu haben.
+\end{itemize}
+
+Auch die \textbf{Arbeitsweise} wechselte. Statt Meilenstein für Meilenstein zu bauen, leitete das Team rund zwei Wochen lang aus der Fachliteratur ab, was ein Co-Working-Tool jenseits der reinen Synchronisation braucht, und baute serverseitig das passende Gerüst. Danach verlagerte sich der Schwerpunkt auf die Frontend-Umsetzung, aus der sich das iterative Zusammenspiel von Frontend und Backend ergab (siehe Abschnitt~\ref{sec:planung}). Diese zweite Hälfte lief über ein Kanban-Board mit parallelen Feature-Branches, ergänzt um Cleanup-Runden, gezielte Fix-Sprints und eine abschließende Test- und Demo-Härtung; dass die formalen Wochenberichte nach Woche 3 durch themenbezogene Einzeldokumente abgelöst wurden, spiegelt diesen Wechsel.

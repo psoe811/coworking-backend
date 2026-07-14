@@ -1,0 +1,91 @@
+\documentclass[11pt,paper=a4,parskip=half,titlepage,toc=listof,toc=bib,numbers=noendperiod]{scrreprt}
+\usepackage{amsmath,amssymb}
+\usepackage{lmodern}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[english,ngerman]{babel}     % ngerman = Voreinstellung
+\usepackage{graphicx}
+   \graphicspath{{inc/}}
+\usepackage{pdflscape}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{colortbl}
+\usepackage{pifont}                     % \ding{51} = Haken, \ding{55} = Kreuz
+\usepackage{url}
+\usepackage[backend=biber,style=numeric-comp,sorting=nyt,url=false]{biblatex}
+   \addbibresource{MyLit.bib}
+\usepackage[colorlinks]{hyperref}
+   \hypersetup{colorlinks=true,linktocpage=true,citecolor=magenta,linkcolor=blue,urlcolor=blue}
+
+% ── Unicode-Zeichen aus der Markdown-Vorlage sauber abbilden ──────────────────
+\usepackage{newunicodechar}
+\newunicodechar{≤}{\ensuremath{\leq}}
+\newunicodechar{≥}{\ensuremath{\geq}}
+\newunicodechar{×}{\ensuremath{\times}}
+\newunicodechar{≈}{\ensuremath{\approx}}
+\newunicodechar{→}{\ensuremath{\rightarrow}}
+\newunicodechar{·}{\textperiodcentered{}}
+\newunicodechar{„}{\glqq}
+\newunicodechar{“}{\grqq}
+\newunicodechar{✅}{\ding{51}}
+\newunicodechar{❌}{\ding{55}}
+
+\addtokomafont{subject}{\sffamily}
+\addtokomafont{author}{\sffamily}
+\addtokomafont{date}{\sffamily}
+\addtokomafont{publishers}{\sffamily}
+\renewcommand{\arraystretch}{1.2}
+
+\begin{document}
+\pagenumbering{roman}
+
+\titlehead{\includegraphics[width=0.99\textwidth]{thm-logo-mni}}
+\subject{Projektausarbeitung \textperiodcentered{} Projekt 5}
+\title{Co-Working-Umgebung}
+\subtitle{Ein kollaborativer Backend-Dienst für Echtzeit-Zusammenarbeit\\ im SQL Playground und Modellierungstool}
+\author{%
+  \begin{tabular}{@{}l@{\hspace{2.5em}}r@{}}
+    \multicolumn{2}{c}{\small\itshape Name \& Matrikelnummer}\\[0.5em]
+    Michael Albach & –\\
+    Egemen Demir & –\\
+    Silas Teutschländer & –\\
+    Pierre Simon Oyono Essam & –\\
+    Alex Roy Nyamsi Nitchougno & –\\
+  \end{tabular}}
+\date{Gießen, 14.\,Juli 2026}
+\publishers{%
+  \begin{tabular}{ll}
+    Auftraggeber: & Prof.\,Dr.\,habil.\ Markus Siepermann\\
+    Betreuung: & Johannes Kunz\\
+    Projektleitung: & Michael Albach
+  \end{tabular}\\[1.2em]
+  Technische Hochschule Mittelhessen \textperiodcentered{} Fachbereich MNI\\
+  Praktikum Wirtschaftsinformatik 2026}
+\maketitle
+
+\include{vorspann/erklaerung}
+
+\tableofcontents
+\listoffigures
+\listoftables
+\clearpage
+
+\pagenumbering{arabic}
+\include{kapitel/01-zusammenfassung}
+\include{kapitel/02-aufgabenstellung}
+\include{kapitel/03-recherche}
+\include{kapitel/04-anforderungen}
+\include{kapitel/05-konzept}
+\include{kapitel/06-umsetzung}
+\include{kapitel/07-projektorganisation}
+
+\printbibliography[heading=bibintoc,title={Literaturverzeichnis}]
+
+\appendix
+\include{anhang/A-meilensteine}
+\include{anhang/B-lastenheft-abgleich}
+\include{anhang/C-datenbankschema}
+\include{anhang/D-literatur}
+
+\end{document}

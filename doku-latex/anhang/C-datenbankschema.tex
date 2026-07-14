@@ -1,0 +1,13 @@
+% !TeX root = ../doku-latex.tex
+\chapter{Datenbankschema}
+
+Das vollständige Schema mit allen 14 Tabellen und ihren Fremdschlüsseln zeigt Abbildung~\ref{fig:erd}. Zentrale Tabelle ist \texttt{sessions}; die Kollaborations- und Awareness-Tabellen (rechts) sowie Kern-, Review- und Entwurf-Tabellen (links) referenzieren sie über Fremdschlüssel.
+
+\begin{landscape}
+\begin{figure}[p]
+\centering
+\includegraphics[width=\linewidth,height=0.9\textheight,keepaspectratio]{abb2_er_diagramm}
+\caption{Entity-Relationship-Diagramm des PostgreSQL-Schemas (14 Tabellen).}
+\label{fig:erd}
+\end{figure}
+\end{landscape}

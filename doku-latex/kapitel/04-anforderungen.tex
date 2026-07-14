@@ -1,0 +1,60 @@
+% !TeX root = ../doku-latex.tex
+\chapter{Anforderungen und Rahmenbedingungen}
+
+Anforderungen und Rahmenbedingungen sind im Lastenheft vom 29.04.2026 verbindlich festgehalten und wurden im Pflichtenheft vom 05.05.2026 technisch konkretisiert. Priorität „muss“ kennzeichnet zwingend erforderliche, „soll“ angestrebte Anforderungen.
+
+\begin{table}[htbp]
+\centering
+\caption{Funktionale Anforderungen}
+\label{tab:fa}
+\begin{tabular}{@{}l p{0.62\linewidth} l@{}}
+\toprule
+ID & Anforderung & Priorität\\
+\midrule
+FA-01 & Mehrere Nutzer können gleichzeitig dieselbe Aufgabe bearbeiten & muss\\
+FA-02 & Änderungen sind für alle Teilnehmer in Echtzeit sichtbar & muss\\
+FA-03 & Nachvollziehbar, wer welche Änderung zu welchem Zeitpunkt vorgenommen hat & muss\\
+FA-04 & Gleichzeitige, widersprüchliche Änderungen werden technisch behandelt (Conflict Resolution) & muss\\
+FA-05 & Integration in den bestehenden SQL Playground & muss\\
+FA-06 & Nutzer können Kommentare zu Zwischenständen hinterlassen & soll\\
+FA-07 & Frühere Bearbeitungsstände können eingesehen werden (Versionsverlauf) & soll\\
+FA-08 & Integration in das bestehende Modellierungstool & soll\\
+FA-09 & Peer-Review wird unterstützt & soll\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{Nicht-funktionale Anforderungen}
+\label{tab:nfa}
+\begin{tabular}{@{}l p{0.62\linewidth} l@{}}
+\toprule
+ID & Anforderung & Priorität\\
+\midrule
+NFA-01 & Schnittstelle ist an keine Programmiersprache gebunden & muss\\
+NFA-02 & Etablierter Standard für die Schnittstelle (REST/WebSocket) & muss\\
+NFA-03 & Keine eigene Nutzerverwaltung, Authentifizierung über das Plattform-Projekt & muss\\
+NFA-04 & Weitere Systeme ohne Änderung an der Kernarchitektur anbindbar & soll\\
+NFA-05 & Latenz für alle Teilnehmer minimal (Zielwert Prototyp: ≤ 1000 ms) & soll\\
+NFA-06 & Mindestens 5 gleichzeitige Nutzer pro Session im Prototyp & soll\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Rahmenbedingungen}
+\begin{itemize}
+  \item Vier Teammitglieder, ein Projektleiter, feste Termine: Abgabe Pflichtenheft 06.05.2026, Zwischenpräsentation 03.06.2026, Abgabe Projektausarbeitung 14.07.2026, Abschlusspräsentation 15.07.2026.
+  \item Das Projekt liefert das Backend samt Protokoll und Integrationsleitfaden; die Editor-Integration in beide Werkzeuge übernahmen zwei Frontend-Untergruppen desselben Teams.
+\end{itemize}
+
+\paragraph{Erfolgskriterien}
+\begin{itemize}
+  \item Mindestens zwei Nutzer bearbeiten gleichzeitig denselben SQL-Code, Änderungen sind in Echtzeit sichtbar.
+  \item Der Versionsverlauf zeigt nachvollziehbar, wer wann was geändert hat.
+  \item Zwei Nutzer bearbeiten live dieselbe SQL-Abfrage bzw.\ dasselbe Diagramm und sehen die Cursor des jeweils anderen.
+  \item Ein Peer-Review-Prozess ist prototypisch demonstrierbar.
+  \item Die Schnittstelle ist so dokumentiert, dass andere Projekte daran anknüpfen können.
+\end{itemize}
+
+Diese Anforderungen bildeten die verbindliche Basis. Über sie hinaus kamen im Projektverlauf weitere Funktionen hinzu, die in Kapitel~\ref{chap:umsetzung} und Abschnitt~\ref{sec:abweichungen} beschrieben und begründet sind.

@@ -1,0 +1,27 @@
+% !TeX root = ../doku-latex.tex
+\chapter{Literatur und Umsetzung}\label{app:literatur}
+
+Verdichteter Abgleich der genutzten Co-Working-Konzepte mit ihrer Quelle und unserer Umsetzung; die ausführlichen Paper-Zusammenfassungen liegen unter \texttt{documents/Literatur/}.
+
+\begin{longtable}{@{}p{0.28\linewidth} p{0.16\linewidth} p{0.44\linewidth}@{}}
+\caption{Zuordnung der Co-Working-Konzepte zu Quelle und Umsetzung}\label{tab:literatur}\\
+\toprule
+Konzept & Quelle & Unsere Umsetzung\\
+\midrule
+\endfirsthead
+\toprule
+Konzept & Quelle & Unsere Umsetzung\\
+\midrule
+\endhead
+Konsistenz ohne zentralen Koordinator (CCI, CRDT) & \cite{SunEllis1998,Shapiro2011,Nicolaescu2016} & Echtzeit-Sync über Yjs; CRDT statt Operational Transformation\\
+Awareness (Wahrnehmbarkeit statt Nachfragen) & \cite{Schmidt2002} & Online-Präsenz; Live-Cursor der anderen\\
+Telepointer (H3) \& Feedthrough (H4) & \cite{Baker2002} & farbige Cursor; Autoren-Einfärbung der Elemente\\
+Zugriffskontrolle (wer darf was) & \cite{Ellis1991} & Rollen owner/member/commentator/spectator, in REST + WebSocket durchgesetzt\\
+Semantische Konflikte (3-Schichten-Modell) & \cite{Almishev2025} & Schicht-2-Erkennung + Konflikt-Dialog/-Toast mit Rettungsoption\\
+Change Awareness (6 Fragen, „seit letztem Besuch“) & \cite{TamGreenberg2006} & Benachrichtigungen, Change-Feed, „seit letztem Besuch“\\
+Koordination \& Zeit-Raum-Matrix (H7) & \cite{Ellis1991,Baker2002,Grudin1994} & Aufgaben-Zuweisung; privater Entwurf → Veröffentlichen (synchron × asynchron)\\
+Modern Code Review (Verständnis vor Defekt) & \cite{BacchelliBird2013} & Review (gezielt/an alle), Prüfmodus, Feedback, review-verknüpfte Kommentare\\
+Local-First / Datenhoheit & \cite{Kleppmann2019} & Offline-Grundlage; Datenexport + DSGVO\\
+Niedrigschwellige Adoption & \cite{Grudin1994} & Beitritt per Link, kein Setup\\
+\bottomrule
+\end{longtable}
