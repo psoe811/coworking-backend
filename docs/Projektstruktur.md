@@ -19,6 +19,8 @@ Diese Übersicht erklärt den Aufbau des Repositories. Zwei Blickwinkel: **was i
 ├── MaxGraphTest-Flat-Copies/# M11-Frontend als eingefrorene Kopie (P1)
 ├── Dockerfile               # Backend-Image
 ├── docker-compose*.yml      # lokal / prod / override
+├── values.yaml              # Kubernetes/ArgoCD-Konfig (Plattform-Anbindung Projekt 1)
+├── .github/workflows/       # CI: Docker-Image → GHCR (bei Merge auf main)
 ├── package.json             # Abhängigkeiten + npm-Skripte
 ├── tsconfig.json            # TypeScript-Konfiguration
 ├── jest.config.js           # Test-Konfiguration
@@ -85,7 +87,7 @@ Das Abgabe-Paket entsteht als **Export** (`git archive`), das getrackte Dateien 
 | Bleibt (Kern-Deliverable) | Fällt weg |
 |---|---|
 | `src/`, `db/`, `contracts/`, `docs/`, `deploy/` | `documents/` (interne Arbeitsdokumente) |
-| `Dockerfile`, `docker-compose*.yml`, `package.json`, `tsconfig.json` | `MaxGraphTest/` (lokales Test-Hilfsrepo, gitignored) |
+| `Dockerfile`, `docker-compose*.yml`, `values.yaml`, `.github/workflows/`, `package.json`, `tsconfig.json` | `MaxGraphTest/` (lokales Test-Hilfsrepo, gitignored) |
 | `README.md`, `public/`, `test/`, `scripts/` | `node_modules/`, `dist/` (regenerierbar) |
 | `MaxGraphTest-Flat-Copies/` (M11-Frontend, eingefroren) | `.git/` (nicht im Export enthalten) |
 

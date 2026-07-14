@@ -13,10 +13,11 @@
  *     → 200 { "userId": "...", "name": "..." }   bei gültigem Token
  *     → 401                                       bei fehlendem/ungültigem Token
  *
- * Feste Test-Nutzer (Token → Nutzer):
- *   alice → u-alice (Alice Albrecht) | bob → u-bob (Bob Bauer) | carol → u-carol (Carol Conrad)
- *   dave  → u-dave  (Dave Dietrich)  | erin → u-erin (Erin Engel)
- *   jeder andere nicht-leere Token → eigener Nutzer { id: "u-<token>", name: "<token>" }
+ * Feste Test-Nutzer (Token → Nutzer). Die User-IDs entsprechen bewusst den Seed-Nutzern
+ * (db/seed-roles.sql), damit dieselben Test-Sessions in Dev- UND Mock-Modus funktionieren:
+ *   alice → alice (Alice Albrecht) | bob → bob (Bob Bauer) | carol → carol (Carol Conrad)
+ *   dave  → dave  (Dave Dietrich)  | erin → erin (Erin Engel)
+ *   jeder andere nicht-leere Token → eigener Nutzer { id: "<token>", name: "<token>" }
  *   "" (leer) | "invalid" | "expired" → 401 (zum Testen der Ablehnung)
  */
 import { createServer } from 'http';
@@ -26,18 +27,18 @@ const PORT = Number(process.env.MOCK_AUTH_PORT ?? 4000);
 // 5 feste Testnutzer — bewusst unterscheidbare IDs + Anzeigenamen, um gerichtete Funktionen
 // (Benachrichtigungen, @-Erwähnungen, Review-Anfrager/Reviewer, Ownership) durchzuspielen.
 const KNOWN: Record<string, { userId: string; name: string }> = {
-  alice: { userId: 'u-alice', name: 'Alice Albrecht' },
-  bob:   { userId: 'u-bob',   name: 'Bob Bauer' },
-  carol: { userId: 'u-carol', name: 'Carol Conrad' },
-  dave:  { userId: 'u-dave',  name: 'Dave Dietrich' },
-  erin:  { userId: 'u-erin',  name: 'Erin Engel' },
+  alice: { userId: 'alice', name: 'Alice Albrecht' },
+  bob:   { userId: 'bob',   name: 'Bob Bauer' },
+  carol: { userId: 'carol', name: 'Carol Conrad' },
+  dave:  { userId: 'dave',  name: 'Dave Dietrich' },
+  erin:  { userId: 'erin',  name: 'Erin Engel' },
 };
 const INVALID = new Set(['', 'invalid', 'expired']);
 
 function resolveUser(token: string): { userId: string; name: string } | null {
   if (INVALID.has(token)) return null;
   if (KNOWN[token]) return KNOWN[token];
-  return { userId: `u-${token}`, name: token }; // jeder andere Token = eigener, eindeutiger Nutzer
+  return { userId: token, name: token }; // jeder andere Token = eigener Nutzer (Token == User-ID, passt zum Seed)
 }
 
 const server = createServer((req, res) => {
