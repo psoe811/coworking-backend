@@ -12,7 +12,6 @@ Ergebnis: `doku-latex.pdf`.
 
 | Ordner | Inhalt |
 |---|---|
-| `vorspann/` | Selbständigkeitserklärung |
 | `kapitel/` | Kapitel 1–7 (ein Kapitel = eine Datei, sprechend benannt) |
 | `anhang/` | Anhänge A–D |
 | `inc/` | Grafiken (`abb1`–`abb5`) + THM-MNI-Logo |
