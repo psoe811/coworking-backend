@@ -2,8 +2,19 @@
 
 THM MNI · Abgabe: 14. Juli 2026
 
-Kollaborativer Backend-Service für Echtzeit-Zusammenarbeit in SQL-Playground und Modellierungstool.  
-Basiert auf **Yjs CRDT** + **WebSocket** für konfliktfreie Synchronisation, **PostgreSQL** für persistente Speicherung und **Redis** als schnellen Cache.
+Kollaborativer Backend-Dienst, der aus einem Einzelnutzer-Werkzeug ein Co-Working-Werkzeug macht: mehrere Nutzer bearbeiten dieselben Inhalte in Echtzeit und nachvollziehbar. Als Testfall dienen der **SQL Playground** und das **Modellierungstool**. Grundlage sind **Yjs-CRDT** + **WebSocket** für konfliktfreie Synchronisation, **PostgreSQL** für die Persistenz und **Redis** als schneller Session-Cache und Pub/Sub.
+
+---
+
+## Was der Dienst kann
+
+- **Echtzeit-Bearbeitung** (SQL-Text und/oder Diagramm-Modell), konfliktfrei über CRDT
+- **Rollen & Zugriff** je Session (owner/member/commentator/spectator), durchgesetzt in REST **und** im WebSocket-Schreibpfad
+- **Awareness:** fremde Cursor, Autoren-Zuordnung, Change-Feed und semantische Konflikterkennung (Schicht 2)
+- **Versionsverlauf** (geteilte + private Stände, Diff, Wiederherstellung) und **privates Arbeitsmodell** mit Veröffentlichen
+- **Kommentare** (Threads, Auflösen, @-Erwähnungen) und **Peer-Review** (mehrere Reviewer, gezielte Adressierung)
+- **Koordination:** Aufgaben, synchroner Chat, dauerhafte Benachrichtigungen
+- **Datenhoheit:** Export von Session- und Nutzerdaten (DSGVO Art. 15)
 
 ---
 
@@ -14,16 +25,14 @@ cp .env.example .env
 docker-compose up
 ```
 
-Der Server startet auf Port `3000`. Alle drei Services (Node.js, PostgreSQL, Redis) werden automatisch gestartet und die Datenbankmigrationen laufen beim Start durch.
+Der Server läuft auf Port `3000`; Node.js, PostgreSQL und Redis starten zusammen, die Migrationen laufen beim Start durch.
 
-### Ohne Docker (lokale Entwicklung)
+**Ohne Docker (lokale Entwicklung):**
 
 ```bash
 npm install
-npm run dev        # Hot-Reload via ts-node-dev
+npm run dev          # Hot-Reload; setzt laufende PostgreSQL- und Redis-Instanz voraus
 ```
-
-Voraussetzung: laufende PostgreSQL- und Redis-Instanz (Verbindungsdaten in `.env` setzen).
 
 ---
 
@@ -34,327 +43,87 @@ Alle Variablen aus `.env.example` kopieren und anpassen:
 | Variable | Beschreibung | Standard |
 |---|---|---|
 | `PORT` | HTTP- und WebSocket-Port | `3000` |
-| `CORS_ORIGIN` | Erlaubte Origin für CORS | `http://localhost:5173` |
-| `DB_HOST` | PostgreSQL-Host | `postgres` |
-| `DB_PORT` | PostgreSQL-Port | `5432` |
-| `DB_USER` | Datenbankbenutzer | `postgres` |
-| `DB_PASSWORD` | Datenbankpasswort | — |
-| `DB_NAME` | Datenbankname | `coworking` |
-| `REDIS_HOST` | Redis-Host | `redis` |
-| `REDIS_PORT` | Redis-Port | `6379` |
+| `CORS_ORIGIN` | erlaubte Origin für CORS | `http://localhost:5173` |
+| `DB_HOST` / `DB_PORT` / `DB_USER` / `DB_PASSWORD` / `DB_NAME` | PostgreSQL-Verbindung | `postgres` / `5432` / `postgres` / — / `coworking` |
+| `REDIS_HOST` / `REDIS_PORT` | Redis-Verbindung | `redis` / `6379` |
 | `AUTH_SERVICE_URL` | Token-Validierungs-Endpoint von Projekt 1 | *(leer = Dev-Modus)* |
 
-**Dev-Modus:** Ist `AUTH_SERVICE_URL` nicht gesetzt, akzeptiert der Server alle Anfragen ohne Token-Prüfung und verwendet `dev-user` als Fallback-Identität.
+---
+
+## Betriebsmodi
+
+- **Standalone (Dev):** Ohne `AUTH_SERVICE_URL` entfällt die Token-Prüfung, alle Anfragen gelten als `dev-user`. Für Entwicklung und die eigenständige Nutzung.
+- **An Projekt 1 angebunden:** Mit gesetztem `AUTH_SERVICE_URL` wird jeder Aufruf gegen die Auth-Schnittstelle von Projekt 1 validiert. Details: [`docs/Integrationsleitfaden-Projekt1.md`](docs/Integrationsleitfaden-Projekt1.md).
 
 ---
 
-## REST API
+## Dokumentation
 
-Alle Endpunkte unter `/api` benötigen im Produktivbetrieb einen `Authorization: Bearer <token>`-Header.  
-Im Dev-Modus (kein `AUTH_SERVICE_URL`) entfällt die Authentifizierung.
-
-### Health
-
-| Methode | Pfad | Beschreibung |
-|---|---|---|
-| `GET` | `/health` | Serverstatuscheck — kein Token nötig |
-
-**Response:**
-```json
-{ "status": "ok" }
-```
-
----
-
-### Sessions
-
-| Methode | Pfad | Beschreibung |
-|---|---|---|
-| `POST` | `/api/sessions` | Neue Kollaborationssession erstellen |
-| `GET` | `/api/sessions/:id` | Session und aktive Nutzer abrufen |
-
-**POST /api/sessions**
-
-```json
-// Body
-{ "name": "Meine Session", "created_by": "user-id" }
-
-// Response 201
-{
-  "id": "uuid",
-  "name": "Meine Session",
-  "created_by": "user-id",
-  "created_at": "2026-05-28T10:00:00.000Z"
-}
-```
-
-**GET /api/sessions/:id**
-
-```json
-// Response 200
-{
-  "id": "uuid",
-  "name": "Meine Session",
-  "created_by": "user-id",
-  "created_at": "2026-05-28T10:00:00.000Z",
-  "active_users": ["dev-user", "user-xyz"]
-}
-```
-
----
-
-### Versionsverlauf (M7)
-
-| Methode | Pfad | Beschreibung |
-|---|---|---|
-| `GET` | `/api/sessions/:id/history` | Alle Versionen auflisten |
-| `GET` | `/api/sessions/:id/history/:version` | Bestimmte Version laden |
-| `GET` | `/api/sessions/:id/history/diff?from=1&to=2` | Zeilenweisen Diff berechnen |
-| `POST` | `/api/sessions/:id/history` | Version manuell speichern |
-
-Query-Parameter für die Liste: `?limit=50&offset=0` (Standard: limit=50)
-
-**GET /api/sessions/:id/history/diff**
-
-```json
-// Response 200
-{
-  "from": 1,
-  "to": 2,
-  "diff": ["- alte Zeile", "+ neue Zeile"]
-}
-```
-
----
-
-### Kommentare (M8)
-
-| Methode | Pfad | Beschreibung |
-|---|---|---|
-| `POST` | `/api/sessions/:id/comments` | Kommentar anlegen |
-| `GET` | `/api/sessions/:id/comments` | Alle Kommentare der Session |
-| `DELETE` | `/api/comments/:id` | Eigenen Kommentar löschen (403 bei fremden) |
-
-**POST /api/sessions/:id/comments**
-
-```json
-// Body
-{
-  "content": "Hier fehlt ein JOIN",
-  "position": { "line": 5, "character": 12 }   // optional
-}
-
-// Response 201
-{
-  "id": "uuid",
-  "session_id": "uuid",
-  "author_id": "user-id",
-  "content": "Hier fehlt ein JOIN",
-  "position": { "line": 5, "character": 12 },
-  "created_at": "2026-05-28T10:00:00.000Z"
-}
-```
-
-Neue Kommentare werden sofort als WebSocket-Event `new_comment` an alle verbundenen Clients der Session gesendet.
-
----
-
-### Peer Review (M9)
-
-| Methode | Pfad | Beschreibung |
-|---|---|---|
-| `POST` | `/api/reviews` | Review-Anfrage stellen |
-| `POST` | `/api/reviews/:id/feedback` | Feedback geben |
-| `GET` | `/api/reviews/:id` | Status und Feedback abrufen |
-
-Status-Workflow: `offen` → `abgeschlossen`  
-Einmal abgeschlossene Reviews können nicht überschrieben werden.
-
-**POST /api/reviews**
-
-```json
-// Body
-{ "sessionId": "uuid", "versionId": "uuid" }   // versionId optional
-
-// Response 201
-{
-  "id": "uuid",
-  "session_id": "uuid",
-  "requester_id": "user-id",
-  "reviewer_id": null,
-  "status": "offen",
-  "feedback": null,
-  "created_at": "2026-05-28T10:00:00.000Z"
-}
-```
-
-**POST /api/reviews/:id/feedback**
-
-```json
-// Body
-{ "feedback": "Sieht gut aus, kleiner Tippfehler in Zeile 3" }
-
-// Response 200
-{
-  "id": "uuid",
-  "status": "abgeschlossen",
-  "reviewer_id": "user-id",
-  "feedback": "Sieht gut aus, kleiner Tippfehler in Zeile 3",
-  ...
-}
-```
-
-Review-Events (`review.created`, `review.feedback_added`) werden live an alle Session-Teilnehmer gesendet.
-
----
-
-## WebSocket-Protokoll
-
-### Verbindung aufbauen
-
-```
-ws://localhost:3000/sync/<sessionId>
-```
-
-Im Produktivbetrieb mit Token:
-```
-ws://localhost:3000/sync/<sessionId>?token=<JWT>
-```
-
-Die Session-ID muss eine gültige UUID sein und in der Datenbank existieren — sonst wird die Verbindung sofort getrennt.
-
-### Yjs-Synchronisation
-
-Der Server verwendet das Standard-y-websocket-Protokoll. Clients nutzen einfach den `WebsocketProvider` aus dem `y-websocket`-Paket:
-
-```js
-import * as Y from 'yjs';
-import { WebsocketProvider } from 'y-websocket';
-
-const ydoc = new Y.Doc();
-const provider = new WebsocketProvider(
-  'ws://localhost:3000',
-  sessionId,       // entspricht dem docName
-  ydoc
-);
-
-const text = ydoc.getText('content'); // gemeinsamer Textbereich
-```
-
-### Awareness (Cursor-Positionen)
-
-Cursor-Positionen und Nutzernamen werden über den eingebauten Awareness-Mechanismus von Yjs synchronisiert — kein zusätzliches Protokoll nötig.
-
-### Server-seitige Events (JSON)
-
-Neben den Yjs-Binärnachrichten sendet der Server folgende JSON-Events:
-
-| Event | Auslöser |
+| Dokument | Inhalt |
 |---|---|
-| `{ "type": "new_comment", "payload": {...} }` | Neuer Kommentar erstellt |
-| `{ "type": "review.created", "payload": {...} }` | Review-Anfrage gestellt |
-| `{ "type": "review.feedback_added", "payload": {...} }` | Feedback abgegeben |
+| [`docs/API-und-Nutzungshandbuch.md`](docs/API-und-Nutzungshandbuch.md) | Start, Anbindung, Kernabläufe **und** vollständige Endpunkt-/Event-Referenz |
+| [`docs/Integrationsleitfaden-Projekt1.md`](docs/Integrationsleitfaden-Projekt1.md) | Ankopplung an die Plattform aus Projekt 1 |
+| [`docs/Projektstruktur.md`](docs/Projektstruktur.md) | Aufbau des Repositories |
+| [`contracts/be-contract.ts`](contracts/be-contract.ts) | maschinengeprüfte Schnittstellen-Typen (ins Frontend kopieren) |
+
+Die wissenschaftliche Projektausarbeitung liegt als separates PDF bei.
 
 ---
 
-## Persistenz-Strategie
+## Technologie-Stack
 
-```
-Yjs-Update
-    │
-    ├─ Debounce 500ms ──► Redis (Snapshot, 24h TTL)
-    │                          └─► PostgreSQL (documents-Tabelle)
-    │
-    └─ Letzter Disconnect ──► Redis + PostgreSQL (UPSERT, version++)
-                                   └─► history-Tabelle (automatische Versionierung)
-```
-
-**Reconnect-Verhalten:**
-1. Redis-Cache vorhanden (< 24h) → Snapshot in < 1ms geladen
-2. Redis leer (nach Server-Neustart) → Fallback auf PostgreSQL, danach wieder in Redis gecacht
-3. Server-Start: alle `session:*:users`-Sets werden bereinigt (keine Geister-User nach Crash)
+Node.js 20 / TypeScript · Express + `ws` · Yjs + `y-websocket` · PostgreSQL · Redis · Helmet, Rate-Limiting und Prometheus-Metriken für den Betrieb.
 
 ---
 
-## Datenbankmigrationen
-
-Migrationen liegen in `db/migrations/` und werden beim Start automatisch ausgeführt:
-
-```bash
-npm run migrate    # manuell ausführen
-```
-
-| Migration | Inhalt |
-|---|---|
-| `001_initial_schema.sql` | sessions, documents, comments, reviews, history |
-| `002_update_reviews_requester_reviewer.sql` | reviewer_id-Feld |
-| `003_history_fields.sql` | Felder für Versionsverlauf |
-| `004_documents_unique_session.sql` | UNIQUE-Constraint für UPSERT |
-
----
-
-## Tests ausführen
+## Tests
 
 ```bash
 npm test               # alle Tests (Jest, einmalig)
 npm run test:watch     # Watch-Modus
 ```
 
-9 Test-Suiten, 111 Tests. Kein laufender Docker nötig — DB und Redis werden vollständig gemockt.
-
-**Manueller Smoketest** (erfordert laufenden Server):
-
-1. `test/awareness-test.html` in zwei Browser-Tabs öffnen
-2. Gleiche Session-ID eingeben und verbinden
-3. In Tab A tippen → Änderung erscheint in Tab B in < 100ms
-4. Server neustarten → Inhalt nach Reconnect noch vorhanden
+**305 Tests in 27 Suiten.** Kein laufender Docker nötig — PostgreSQL und Redis werden vollständig gemockt; die Tests laufen bei jedem Push (GitHub Actions).
 
 ---
 
-## Meilensteine
+## Datenbank
 
-| # | Titel | Status |
-|---|---|---|
-| M1 | Projektstruktur | ✅ |
-| M2 | Datenbankschema | ✅ |
-| M3 | API Gateway | ✅ |
-| M4 | WebSocket + Yjs | ✅ |
-| M5 | Echtzeit-Sync | ✅ |
-| M6 | Sync-Persistenz | ✅ |
-| M7 | Versionsverlauf | ✅ |
-| M8 | Kommentar-Service | ✅ |
-| M9 | Peer-Review | ✅ |
-| M10 | SQL Playground kollaborativ | ⬜ <!-- TODO: nach M10-Integration auf ✅ setzen --> |
-| M11 | Modellierungstool kollaborativ | ⬜ <!-- TODO: nach M11-Integration auf ✅ setzen --> |
-| M12 | Auth-Anbindung Projekt 1 | 🔶 <!-- TODO: AUTH_SERVICE_URL von Projekt 1 eintragen --> |
-| M13 | Tests abgeschlossen | ✅ |
-| M14 | Dokumentation fertig | ⬜ |
-| M15 | Demo vorbereitet | ⬜ |
+Das Schema ist in einer konsolidierten Migration abgelegt (`db/migrations/001_init.sql`, 14 Tabellen) und läuft beim Start automatisch. Manuell:
+
+```bash
+npm run migrate
+```
+
+---
+
+## npm-Skripte (Auswahl)
+
+| Skript | Zweck |
+|---|---|
+| `npm run dev` | Entwicklungsserver mit Hot-Reload |
+| `npm run build` / `npm start` | kompilieren / kompiliert starten |
+| `npm run migrate` | Datenbankmigration ausführen |
+| `npm test` | Testsuite |
+| `npm run mock:auth` | lokalen Auth-Mock starten (Projekt-1-Anbindung testen) |
+| `npm run retention` / `anonymize-user` | DSGVO-Wartungsjobs |
 
 ---
 
 ## Projektstruktur
 
 ```
-src/
-├── index.ts                        # Einstiegspunkt (HTTP + WebSocket)
-├── app.ts                          # Express-App (Middleware, Routing)
-├── config/
-│   ├── db.ts                       # PostgreSQL Connection Pool
-│   └── redis.ts                    # Redis Client + Pub/Sub
-├── middleware/
-│   ├── auth.ts                     # Token-Validierung (M12)
-│   └── errorHandler.ts             # Zentrales Fehler-Handling
-├── services/
-│   ├── sessions/routes.ts          # Session CRUD
-│   ├── websocket/controller.ts     # Yjs + Persistenz + Broadcast
-│   ├── history/                    # Versionsverlauf (M7)
-│   ├── comments/                   # Kommentar-Service (M8)
-│   └── reviews/                    # Peer-Review (M9)
-├── types/                          # TypeScript-Interfaces
-└── __tests__/                      # Jest-Testsuiten
-db/
-└── migrations/                     # SQL-Migrationen
-test/
-└── awareness-test.html             # Manueller Browser-Test
+src/          Backend-Quellcode (services/ je fachlicher Bereich)
+db/           Schema, Migration, Wartungsjobs
+contracts/    Schnittstellen-Typen fürs Frontend
+docs/         Abgabe-Dokumentation
+deploy/       Betrieb (nginx, Backup, Betriebshandbuch)
 ```
+
+Vollständig beschrieben in [`docs/Projektstruktur.md`](docs/Projektstruktur.md).
+
+---
+
+## Stand
+
+Das Backend ist funktional abgeschlossen und durch 305 Tests abgesichert. Der SQL Playground (M10) ist integriert, das Modellierungstool (M11) als vorführbarer Stand eingefroren, die Auth-Anbindung (M12) als Middleware bereit. Ein Lasttest über 1.000 gleichzeitige WebSocket-Verbindungen wurde bestanden.
