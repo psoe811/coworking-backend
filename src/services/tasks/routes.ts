@@ -1,4 +1,4 @@
-// H7 — Aufgaben-/Zuständigkeits-Ebene (REST). Routen werden in app.ts unter /api eingebunden.
+// H7 — Aufgaben-/Zuständigkeits-Ebene (REST).
 // Rollen: anlegen/ändern = owner/member; lesen = alle Mitglieder; löschen = Ersteller oder owner.
 import { Router, Request, Response, NextFunction } from 'express';
 import { sendError } from '../../utils/http';

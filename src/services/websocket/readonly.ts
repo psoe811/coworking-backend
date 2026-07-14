@@ -1,4 +1,4 @@
-// N1 (Erweiterung) — WS-Schreib-Gating für read-only-Rollen (viewer/reviewer).
+// N1 (Erweiterung) — WS-Schreib-Gating für read-only-Rollen (spectator/commentator).
 // y-websocket richtet die Verbindung vollständig ein (Sync-Empfang + Awareness);
 // wir ersetzen danach nur den message-Listener durch einen Filter, der eingehende
 // SCHREIB-Updates verwirft. So bleibt „read-only" serverseitig erzwungen — nicht

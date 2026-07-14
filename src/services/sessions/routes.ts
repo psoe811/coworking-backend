@@ -211,7 +211,7 @@ sessionRoutes.get('/:id/reviews', requireSessionMember, async (req: Request, res
   }
 });
 
-// PATCH /sessions/:id/comment-visibility — Team-Kommentare für reviewer/viewer aus-/einblenden (nur Owner).
+// PATCH /sessions/:id/comment-visibility — Team-Kommentare für commentator aus-/einblenden (nur Owner).
 sessionRoutes.patch('/:id/comment-visibility', async (req: Request, res: Response) => {
   const { id } = req.params;
   const { hidden } = req.body ?? {};
@@ -265,7 +265,7 @@ sessionRoutes.get('/:id/members', requireSessionMember, async (req: Request, res
   }
 });
 
-// POST /sessions/:id/members — Mitglied hinzufügen (nur Owner). Optionale Rolle: member|reviewer|viewer.
+// POST /sessions/:id/members — Mitglied hinzufügen (nur Owner). Optionale Rolle: member|commentator|spectator.
 const ASSIGNABLE_ROLES = ['member', 'commentator', 'spectator'] as const;
 sessionRoutes.post('/:id/members', async (req: Request, res: Response) => {
   const { id } = req.params;
@@ -289,7 +289,7 @@ sessionRoutes.post('/:id/members', async (req: Request, res: Response) => {
       return;
     }
 
-    // Upsert: vorhandenes Mitglied bekommt ggf. die neue Rolle (z.B. member -> reviewer).
+    // Upsert: vorhandenes Mitglied bekommt ggf. die neue Rolle (z.B. member -> commentator).
     await db.query(
       `INSERT INTO session_members (session_id, user_id, role) VALUES ($1, $2, $3)
        ON CONFLICT (session_id, user_id) DO UPDATE SET role = EXCLUDED.role`,

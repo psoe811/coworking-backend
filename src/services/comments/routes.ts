@@ -1,6 +1,5 @@
 // Kommentar-Service: Kommentare an Dokument-Stellen, Threads (Antworten) und Auflösen ("erledigt").
 // Kommentare sind einer Session zugeordnet und werden dauerhaft in PostgreSQL gespeichert.
-// Routen werden in app.ts unter /api eingebunden.
 import { Request, Response, Router } from 'express';
 import { sendError, assertUuid } from '../../utils/http';
 import { db } from '../../config/db';
@@ -36,7 +35,6 @@ commentRoutes.post('/sessions/:id/comments', requireComment, async (req: Request
         return;
     }
 
-    // position ist optional — wenn angegeben muss es { line: number, character: number } sein (≥ 0)
     if (position !== undefined && position !== null) {
         if (
             typeof position !== 'object' ||
@@ -50,16 +48,13 @@ commentRoutes.post('/sessions/:id/comments', requireComment, async (req: Request
         }
     }
 
-    // node_id ist optional — wenn angegeben muss es ein String sein.
     if (node_id !== undefined && node_id !== null && typeof node_id !== 'string') {
         sendError(res, 400, 'node_id muss ein String sein');
         return;
     }
 
-    // parent_id ist optional — wenn angegeben muss es eine gültige UUID sein.
     if (parent_id != null && !assertUuid(res, parent_id, 'parent_id')) return;
 
-    // review_id validieren:
     if (review_id) {
         if (!assertUuid(res, review_id, 'review_id')) return;
         const r = await db.query(
@@ -256,7 +251,6 @@ commentRoutes.delete('/comments/:id', async (req: Request, res: Response) => {
     const author_id = req.user!.id;
 
     try {
-        // Schritt 1: Prüfen, ob Kommentar existiert (session_id für den Broadcast mitladen)
         const existing = await db.query(
             `SELECT author_id, session_id FROM comments WHERE id = $1`, [id]
         );
@@ -265,13 +259,11 @@ commentRoutes.delete('/comments/:id', async (req: Request, res: Response) => {
             return;
         }
 
-        // Schritt 2: Prüfen, ob anfragender User Autor des Kommentars ist
         if (existing.rows[0].author_id !== author_id) {
             sendError(res, 403, 'Keine Berechtigung zum Löschen des Kommentars');
             return;
         }
 
-        // Schritt 3: Kommentar löschen und alle Clients der Session benachrichtigen
         await db.query(`DELETE FROM comments WHERE id = $1`, [id]);
         broadcastToSession(existing.rows[0].session_id, { type: 'comment.deleted', payload: { id } });
         res.status(204).send();

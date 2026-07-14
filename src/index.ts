@@ -52,14 +52,11 @@ async function shutdown(signal: string): Promise<void> {
   forceExit.unref(); // Verhindert dass der Timer den Prozess am Leben hält
 
   try {
-    // Schritt 1: Alle WebSocket-Verbindungen sauber schließen
     await closeWebSocketServer();
 
-    // Schritt 2: HTTP-Server stoppen (nimmt keine neuen Verbindungen mehr an)
     await new Promise<void>((resolve) => httpServer.close(() => resolve()));
     logger.info('[Shutdown] HTTP-Server gestoppt');
 
-    // Schritt 3: Datenbankverbindungen trennen
     await db.end();
     logger.info('[Shutdown] PostgreSQL-Pool geschlossen');
     await redis.quit();

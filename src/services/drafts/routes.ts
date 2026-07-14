@@ -1,4 +1,4 @@
-// Privates Arbeitsmodell (Entwurf) — REST. Routen werden in app.ts unter /api eingebunden.
+// Privates Arbeitsmodell (Entwurf) — REST.
 // CRUD: nur der eigene Entwurf (über req.user.id gekeyt). Veröffentlichen: merge=Editor, replace=owner.
 import { Router, Request, Response, NextFunction } from 'express';
 import * as Y from 'yjs';

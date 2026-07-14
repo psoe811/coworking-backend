@@ -508,7 +508,7 @@ export function setupWebSocketServer(server: Server): void {
     if (canEdit) {
       setupWSConnection(ws, request, { docName: sessionId, gc: true });
     } else {
-      // viewer/reviewer: lesen + Awareness ja, aber eingehende Yjs-Schreib-Updates werden verworfen.
+      // spectator/commentator: lesen + Awareness ja, aber eingehende Yjs-Schreib-Updates werden verworfen.
       setupReadonlyConnection(ws, request, sessionId);
     }
 

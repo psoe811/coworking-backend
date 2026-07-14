@@ -1,5 +1,5 @@
 // M17 — Notification-REST-API: jeder Nutzer sieht und verwaltet NUR seine eigenen Benachrichtigungen.
-// Routen werden in app.ts unter /api eingebunden (req.user wird von authMiddleware gesetzt).
+// req.user wird von authMiddleware gesetzt.
 import { Request, Response, Router } from 'express';
 import { sendError } from '../../utils/http';
 import { logger } from '../../config/logger';
