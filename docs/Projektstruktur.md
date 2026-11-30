@@ -20,7 +20,7 @@ Diese Übersicht erklärt den Aufbau des Repositories.
 ├── Dockerfile               # Backend-Image
 ├── docker-compose*.yml      # lokal / prod / override
 ├── values.yaml              # Kubernetes/ArgoCD-Konfig (Plattform-Anbindung Projekt 1)
-├── .github/workflows/       # CI: Docker-Image → GHCR (bei Merge auf main)
+├── .github/workflows/       # CI: Build, Lint und Tests bei jedem Push
 ├── package.json             # Abhängigkeiten + npm-Skripte
 ├── tsconfig.json            # TypeScript-Konfiguration
 ├── jest.config.js           # Test-Konfiguration

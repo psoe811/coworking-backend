@@ -6,6 +6,8 @@ Dieses Dokument beschreibt, wie der Co-Working-Dienst **an die Plattform aus Pro
 - **Modus B – Projekt-1-angebunden:** dasselbe Image + `values.yaml`/CI + Produktiv-ENV für den Betrieb in der Plattform.
 
 > **Statushinweis (ehrlich):** Eine *echte* Live-Anbindung an den Cluster ist nicht mehr möglich (die Partnergruppe hat sich aufgelöst, es gibt keinen erreichbaren Cluster). Die hier beschriebenen Artefakte sind **spec-konform vorbereitet** — „unser Teil ist so gebaut, dass er sich nach dem Onboarding anschließen ließe". Lokal ist beides voll lauffähig und testbar (Abschnitt 7).
+>
+> **Hinweis zu dieser öffentlichen Kopie:** Der unten beschriebene Package-Workflow (`.github/workflows/package.yml`, Image-Upload nach GHCR) existiert nur im internen Team-Repository. Hier läuft ausschließlich die CI mit Build, Lint und Tests.
 
 ---
 
