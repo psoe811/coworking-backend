@@ -17,4 +17,5 @@
 *.fls
 *.fdb_latexmk
 
-# Quellen (*.tex, *.bib), inc/ (Grafiken + Logo) und doku-latex.pdf bleiben versioniert.
+# Kompiliertes PDF (wird lokal erzeugt)
+doku-latex.pdf

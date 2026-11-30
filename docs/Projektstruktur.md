@@ -1,6 +1,6 @@
 # Projektstruktur
 
-Diese Übersicht erklärt den Aufbau des Repositories. Zwei Blickwinkel: **was ins Abgabe-Paket gehört** (Kern-Deliverable) und **was rein intern/lokal** ist und beim Packen wegfällt.
+Diese Übersicht erklärt den Aufbau des Repositories.
 
 ---
 
@@ -11,12 +11,12 @@ Diese Übersicht erklärt den Aufbau des Repositories. Zwei Blickwinkel: **was i
 ├── src/                     # Backend-Quellcode (TypeScript)  ← Kern
 ├── db/                      # DB-Schema, Migration, Wartungsjobs
 ├── contracts/               # be-contract.ts (Schnittstellen-Typen fürs FE)
-├── docs/                    # Abgabe-Dokumentation (dieses Verzeichnis)
+├── docs/                    # Dokumentation + Diagramme (dieses Verzeichnis)
+├── doku-latex/              # Projektausarbeitung (LaTeX-Quellen)
 ├── deploy/                  # Betrieb: nginx, Backup, Betriebshandbuch
 ├── public/                  # eingebetteter SQL-Playground (Demo/Dev)
 ├── test/                    # Lasttest + manuelle Browser-Testseiten
 ├── scripts/                 # Hilfsskripte (Rollen-Seed)
-├── MaxGraphTest-Flat-Copies/# M11-Frontend als eingefrorene Kopie (P1)
 ├── Dockerfile               # Backend-Image
 ├── docker-compose*.yml      # lokal / prod / override
 ├── values.yaml              # Kubernetes/ArgoCD-Konfig (Plattform-Anbindung Projekt 1)
@@ -26,8 +26,6 @@ Diese Übersicht erklärt den Aufbau des Repositories. Zwei Blickwinkel: **was i
 ├── jest.config.js           # Test-Konfiguration
 ├── README.md                # Einstieg
 │
-├── MaxGraphTest/            # ⟶ lokales Test-Hilfsrepo (gitignored, NICHT in der Abgabe)
-├── documents/              # ⟶ interne Arbeitsdokumente (NICHT in der Abgabe)
 ├── node_modules/           # ⟶ npm-Abhängigkeiten (via npm install)
 └── dist/                   # ⟶ Build-Output (via npm run build)
 ```
@@ -72,23 +70,9 @@ src/
 |---|---|
 | `db/` | `migrations/001_init.sql` (konsolidiertes Schema, 14 Tabellen) · `migrate.ts` · `schema.sql` · `retention.ts` / `anonymize-user.ts` (DSGVO-Jobs) · `seed-roles.sql` |
 | `contracts/` | `be-contract.ts` (maschinengeprüfte Schnittstellen-Typen zum Kopieren ins Frontend) · `README.md` |
-| `docs/` | `API-und-Nutzungshandbuch.md` · `Integrationsleitfaden-Projekt1.md` · `Projektstruktur.md` |
+| `docs/` | `API-und-Nutzungshandbuch.md` · `Datenhaltung.md` · `Integrationsleitfaden-Projekt1.md` · `Projektstruktur.md` · `images/` (Architektur- und Ablaufdiagramme) |
+| `doku-latex/` | LaTeX-Quellen der Projektausarbeitung (Kapitel, Anhang, Abbildungen) |
 | `deploy/` | `nginx.conf` (Reverse-Proxy/TLS-Referenz) · `backup.sh` · `RESTORE-DRILL.md` · `BETRIEB.md` (Betriebshandbuch) |
 | `public/` | `playground.html` + gebündelter Editor — eingebetteter SQL-Playground für Demo/Dev |
 | `test/` | `loadtest.js` (Lasttest) · `mock-auth-service.ts` (Auth-Mock) · `awareness-test.html` / `volltest.html` (manuelle Tests) |
 | `scripts/` | `seed-roles.sh` (stabile Session-Links fürs Rollen-Testen) |
-
----
-
-## Abgabe-Paket: was bleibt, was fällt weg
-
-Das Abgabe-Paket entsteht als **Export** (`git archive`), das getrackte Dateien liefert und Gitignoriertes automatisch auslässt.
-
-| Bleibt (Kern-Deliverable) | Fällt weg |
-|---|---|
-| `src/`, `db/`, `contracts/`, `docs/`, `deploy/` | `documents/` (interne Arbeitsdokumente) |
-| `Dockerfile`, `docker-compose*.yml`, `values.yaml`, `.github/workflows/`, `package.json`, `tsconfig.json` | `MaxGraphTest/` (lokales Test-Hilfsrepo, gitignored) |
-| `README.md`, `public/`, `test/`, `scripts/` | `node_modules/`, `dist/` (regenerierbar) |
-| `MaxGraphTest-Flat-Copies/` (M11-Frontend, eingefroren) | `.git/` (nicht im Export enthalten) |
-
-> Hinweis: `MaxGraphTest/` ist bereits per `.gitignore` ausgeschlossen und liegt nicht in der Versionshistorie — es ist rein lokal und muss nicht „entfernt" werden.

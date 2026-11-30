@@ -1,8 +1,18 @@
-# Projekt 5 – Co-Working-Umgebung
+# Co-Working-Umgebung – Kollaborativer Backend-Dienst
 
-THM MNI · Abgabe: 14. Juli 2026
+> Teamprojekt im Praktikum Wirtschaftsinformatik (Sommersemester 2026) an der THM (Technische Hochschule Mittelhessen), Fachbereich MNI.
 
 Kollaborativer Backend-Dienst, der aus einem Einzelnutzer-Werkzeug ein Co-Working-Werkzeug macht: mehrere Nutzer bearbeiten dieselben Inhalte in Echtzeit und nachvollziehbar. Als Testfall dienen der **SQL Playground** und das **Modellierungstool**. Grundlage sind **Yjs-CRDT** + **WebSocket** für konfliktfreie Synchronisation, **PostgreSQL** für die Persistenz und **Redis** als schneller Session-Cache und Pub/Sub.
+
+![Architektur](docs/images/architektur.svg)
+
+---
+
+## Team
+
+Entwickelt im Team von fünf Personen: Michael Albach (Projektleitung), Egemen Demir, Silas Teutschländer, Alex Roy Nyamsi Nitchougno und Pierre Simon Oyono Essam.
+
+Diese öffentliche Version ist eine bereinigte Kopie des internen Team-Repositorys (ohne interne Arbeitsdokumente und Fremdliteratur). Die Commit-Historie aller Beteiligten ist erhalten.
 
 ---
 
@@ -62,11 +72,22 @@ Alle Variablen aus `.env.example` kopieren und anpassen:
 | Dokument | Inhalt |
 |---|---|
 | [`docs/API-und-Nutzungshandbuch.md`](docs/API-und-Nutzungshandbuch.md) | Start, Anbindung, Kernabläufe **und** vollständige Endpunkt-/Event-Referenz |
+| [`docs/Datenhaltung.md`](docs/Datenhaltung.md) | Datenmodell fachlich erklärt: Tabellen, Redis-Nutzung, Transaktionen |
 | [`docs/Integrationsleitfaden-Projekt1.md`](docs/Integrationsleitfaden-Projekt1.md) | Ankopplung an die Plattform aus Projekt 1 |
 | [`docs/Projektstruktur.md`](docs/Projektstruktur.md) | Aufbau des Repositories |
 | [`contracts/be-contract.ts`](contracts/be-contract.ts) | maschinengeprüfte Schnittstellen-Typen (ins Frontend kopieren) |
+| [`doku-latex/`](doku-latex/) | wissenschaftliche Projektausarbeitung (LaTeX-Quellen) |
 
-Die wissenschaftliche Projektausarbeitung liegt als separates PDF bei.
+### Diagramme
+
+| | |
+|---|---|
+| ![ER-Diagramm](docs/images/er-diagramm.svg) | ![WebSocket-Datenfluss](docs/images/websocket-datenfluss.svg) |
+| ER-Diagramm (PostgreSQL) | WebSocket-Datenfluss |
+| ![CRDT-Konfliktlösung](docs/images/crdt-konfliktloesung.svg) | ![Service-Router](docs/images/service-router.svg) |
+| CRDT-Konfliktlösung | Services und Router |
+
+Weitere Diagramme (Middleware-Kette, Review-Workflow, Session-Lebenszyklus, Docker-Setup, Auth-Anbindung) liegen in [`docs/images/`](docs/images/).
 
 ---
 
@@ -116,7 +137,8 @@ npm run migrate
 src/          Backend-Quellcode (services/ je fachlicher Bereich)
 db/           Schema, Migration, Wartungsjobs
 contracts/    Schnittstellen-Typen fürs Frontend
-docs/         Abgabe-Dokumentation
+docs/         Dokumentation und Diagramme
+doku-latex/   Projektausarbeitung (LaTeX)
 deploy/       Betrieb (nginx, Backup, Betriebshandbuch)
 ```
 
